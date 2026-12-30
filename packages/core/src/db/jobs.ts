@@ -25,6 +25,11 @@ export class JobQueries extends ScheduleQueries {
     this.sqlite.query("UPDATE jobs SET result = ?, head = COALESCE(?, head), base = COALESCE(?, base) WHERE id = ?").run(JSON.stringify(r.result), r.head ?? null, r.base ?? null, id);
   }
 
+  /** The versions (commit ids) whose outline was kept, of a repository, newest page first. */
+  outlineVersions(repo: string): string[] {
+    return (this.sqlite.query("SELECT head FROM jobs WHERE kind = 'outline' AND repo = ? AND head IS NOT NULL ORDER BY id DESC").all(repo) as { head: string }[]).map((r) => r.head);
+  }
+
   /** The jobs run for these PRs of a repository (`repo` as recorded), oldest first. A job's row is never deleted: what a verdict reads stays. */
   jobsOf(repo: string, prs: number[]): Job[] {
     if (!prs.length) return [];

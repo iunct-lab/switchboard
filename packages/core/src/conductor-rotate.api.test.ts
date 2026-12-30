@@ -16,27 +16,34 @@ afterEach(async () => {
 });
 
 /** One turn of a runner whose last call was `context` tokens large, under a session id of its own. */
-const turn = (context: number): AgentEvent[] => [
-  { t: "message.delta", role: "assistant", text: "はい" },
+const turn = (context: number, reply = "はい"): AgentEvent[] => [
+  { t: "message.delta", role: "assistant", text: reply },
   { t: "usage", source: "turn", inputTokens: 100, outputTokens: 100, cacheReadTokens: context - 200, cacheWriteTokens: 0 },
   { t: "session.end", status: "ok", summary: "はい" },
 ];
 
-async function boot() {
-  const home = mkdtempSync(join(tmpdir(), "switchboard-rotate-"));
-  dirs.push(home);
+/** `again`: a daemon started again on the same home, its runner's session ids going on from the one before. */
+async function boot(again?: { home: string; sessions: number }) {
+  const home = again?.home ?? mkdtempSync(join(tmpdir(), "switchboard-rotate-"));
+  if (!again) dirs.push(home);
   const starts: StartOptions[] = [];
   const sends: string[] = [];
   const size = { context: 1000 };
+  // how the next process goes: `open` leaves its turn under way, `dies` ends it before it announces a session, `throws` does not start
+  const next: { reply?: (prompt: string) => string; how?: "open" | "dies" | "throws" } = {};
   const script: AgentEvent[] = [];
   // each started process announces a new session id unless it resumes one, as a real runner does
-  let sessions = 0;
+  let sessions = again?.sessions ?? 0;
   const fake = fakeAdapter(script, { starts, sends, lingers: true, modes: ["auto", "plan"], defaultMode: "auto" });
   const adapter = {
     ...fake,
     start: (...[opts, emit]: Parameters<typeof fake.start>) => {
+      if (next.how === "throws") throw new Error("起動できない");
       const id = opts.resumeSessionId ?? `sess-${++sessions}`;
-      script.splice(0, script.length, { t: "session.start", runner: "claude", runnerSessionId: id, cwd: opts.cwd }, { t: "message.delta", role: "user", text: opts.prompt }, ...turn(size.context));
+      const said: AgentEvent = { t: "message.delta", role: "user", text: opts.prompt };
+      const started: AgentEvent[] = [{ t: "session.start", runner: "claude", runnerSessionId: id, cwd: opts.cwd }, said];
+      const ran = turn(size.context, next.reply?.(opts.prompt));
+      script.splice(0, script.length, ...(next.how === "dies" ? [said, { t: "session.end", status: "error", summary: "" } satisfies AgentEvent] : next.how === "open" ? started : [...started, ...ran]));
       return fake.start(opts, emit);
     },
   };
@@ -58,7 +65,20 @@ async function boot() {
     await waitFor(async () => ends() > before && core.db.getTask(task.id)?.status === "done");
     return core.db.getTask(task.id)!;
   };
-  return { core, starts, sends, size, script, screen, get, say };
+  /** The conversation as the person's messages and the cuts between them, read from the history's API. */
+  const conversation = async (): Promise<string[]> => {
+    const events = (await get(`/api/tasks/${core.db.conductorTask()!.id}?after=0`)).events as EventEnvelope[];
+    return events.flatMap(({ ev }) => (ev.t === "message.delta" && ev.role === "user" ? [ev.text] : ev.t === "conduct.cut" ? [`${ev.by}:${ev.exchanges}`] : []));
+  };
+  const cut = () => screen("/api/conductor/cut", {});
+  const ledger = () => (core.db.sqlite.query("SELECT count(*) AS n FROM ledger").get() as { n: number }).n;
+  const age = () => core.db.sqlite.query("UPDATE events SET ts = ts - 7200000 WHERE task_id = ?").run(core.db.conductorTask()!.id);
+  const restart = async () => {
+    await core.stop();
+    open.splice(open.indexOf(core), 1);
+    return boot({ home, sessions });
+  };
+  return { core, base, starts, sends, size, next, script, screen, get, say, conversation, cut, ledger, age, restart };
 }
 
 describe("the conductor's sessions", () => {
@@ -146,5 +166,143 @@ describe("the conductor's sessions", () => {
     expect(d.starts.at(-1)!.preamble).toContain("【今の状況】");
     d.core.db.sqlite.query("UPDATE events SET ts = ts - 7200000 WHERE task_id = ?").run(first.id);
     expect((await d.say("/tmpの中身を調べて")).runnerSessionId).not.toBe(first.runnerSessionId);
+  });
+
+  test("the app records where a new session took over, with how many exchanges it was handed", async () => {
+    const d = await boot();
+    expect((await d.screen("/api/settings", { conductor: { rotateTokens: 5000, recentExchanges: 2 } }, "PATCH")).status).toBe(200);
+    await d.say("一");
+    d.size.context = 6000;
+    await d.say("二");
+    d.size.context = 1000;
+    await d.say("三");
+    await d.say("四");
+    d.age();
+    await d.say("五");
+    expect(await d.conversation()).toEqual(["一", "二", "app:2", "三", "四", "app:2", "五"]);
+    // what the head of the screen says of the whole conversation: since its first record, and the messages alone
+    const task = d.core.db.conductorTask()!.id;
+    expect(await d.get("/api/conductor")).toMatchObject({ since: d.core.db.listEvents(task)[0]!.ts, exchanges: 5 });
+  });
+
+  test("after the person starts a new topic, no later session is handed what was said before it", async () => {
+    let d = await boot();
+    expect((await d.screen("/api/settings", { conductor: { rotateTokens: 5000, recentExchanges: 10 } }, "PATCH")).status).toBe(200);
+    d.next.reply = (p) => `返事: ${p}`;
+    await d.say("前の話1");
+    await d.say("前の話2");
+    const before = await d.say("前の話3");
+    d.core.tasks.record(before.id, { t: "conduct.result", op: "send", ok: true, text: "Task に渡しました: 直す Task" });
+
+    const counts = () => [d.starts.length, d.ledger()];
+    const was = counts();
+    expect((await d.cut()).status).toBe(200);
+    expect((await d.cut()).status).toBe(200);
+    expect(counts()).toEqual(was);
+    expect(await d.conversation()).toEqual(["前の話1", "前の話2", "前の話3", "person:0"]);
+
+    /** The last start is a new session: it is given the state and the operations, and of the exchanges those since the cut. */
+    const handedOver = (...since: string[]) => {
+      const start = d.starts.at(-1)!;
+      expect(start.resumeSessionId).toBeUndefined();
+      expect(start.preamble).toStartWith(CONDUCTOR_PROMPT);
+      expect(start.preamble).toContain("【今の状況】");
+      expect(start.preamble).toContain("Task に渡しました: 直す Task");
+      expect(start.preamble).not.toContain("前の話");
+      for (const s of since) expect(start.preamble).toContain(`利用者: ${s}\n指揮: 返事: ${s}`);
+    };
+
+    const first = await d.say("新しい話");
+    expect(first.runnerSessionId).not.toBe(before.runnerSessionId);
+    handedOver();
+
+    // a large context
+    d.size.context = 6000;
+    await d.say("二つ目");
+    d.size.context = 1000;
+    await d.say("三つ目");
+    handedOver("新しい話", "二つ目");
+
+    // a changed runner setting
+    expect((await d.screen("/api/settings", { choices: { conductor: { runner: "claude", model: "claude-sonnet-5-5" } } }, "PATCH")).status).toBe(200);
+    await d.say("四つ目");
+    handedOver("新しい話", "三つ目");
+
+    // the daemon started again, then a long gap
+    d = await d.restart();
+    d.next.reply = (p) => `返事: ${p}`;
+    d.age();
+    await d.say("五つ目");
+    handedOver("新しい話", "四つ目");
+    expect((await d.conversation()).slice(0, 5)).toEqual(["前の話1", "前の話2", "前の話3", "person:0", "新しい話"]);
+  });
+
+  test("the session from before the cut is not gone on in though the turn after it ended before it had one of its own", async () => {
+    const d = await boot();
+    await d.say("前の話");
+    expect((await d.cut()).status).toBe(200);
+    d.next.how = "dies";
+    expect((await d.screen("/api/conductor/send", { text: "届かない話" })).status).toBe(200);
+    await waitFor(async () => d.core.db.conductorTask()?.status === "error");
+    d.next.how = undefined;
+    await d.say("次の話");
+    expect(d.starts.at(-1)!.resumeSessionId).toBeUndefined();
+    expect(d.starts.at(-1)!.preamble).not.toContain("前の話");
+  });
+
+  test("a start tried again is parted once, and the person can still start a new topic there", async () => {
+    const d = await boot();
+    await d.say("前の話");
+    d.age();
+    d.next.how = "throws";
+    for (const text of ["一回目", "二回目"]) expect((await d.screen("/api/conductor/send", { text })).status).toBe(409);
+    expect(await d.conversation()).toEqual(["前の話", "app:1"]);
+    expect((await d.cut()).status).toBe(200);
+    d.next.how = undefined;
+    await d.say("次の話");
+    expect(await d.conversation()).toEqual(["前の話", "app:1", "person:0", "次の話"]);
+    expect(d.starts.at(-1)!.preamble).not.toContain("前の話");
+  });
+
+  test("a turn that took the message and ended before its session started is parted once, and the old session is not gone back to", async () => {
+    for (const due of ["size", "gap"] as const) {
+      const d = await boot();
+      expect((await d.screen("/api/settings", { conductor: { rotateTokens: 5000 } }, "PATCH")).status).toBe(200);
+      if (due === "size") d.size.context = 6000;
+      await d.say("前の話");
+      d.size.context = 1000;
+      if (due === "gap") d.age();
+      d.next.how = "dies";
+      expect((await d.screen("/api/conductor/send", { text: "落ちる" })).status).toBe(200);
+      await waitFor(async () => d.core.db.conductorTask()?.status === "error");
+      d.next.how = undefined;
+      await d.say("やり直し");
+      expect(await d.conversation()).toEqual(["前の話", "app:1", "落ちる", "やり直し"]);
+      expect(d.starts.at(-1)!.resumeSessionId).toBeUndefined();
+      expect(d.starts.at(-1)!.preamble).toContain("前の話");
+    }
+  });
+
+  test("the conversation is parted from the screen alone, and not while a reply is under way or a message waits", async () => {
+    const d = await boot();
+    // nothing said yet: nothing to part, and no Task is made for it
+    expect((await d.cut()).status).toBe(200);
+    expect(d.core.db.conductorTask()).toBeNull();
+
+    await d.say("はじめ");
+    expect((await fetch(`${d.base}/api/conductor/cut`, { method: "POST" })).status).toBe(403);
+    d.next.how = "open";
+    expect((await d.screen("/api/conductor/send", { text: "返答の途中" })).status).toBe(200);
+    await waitFor(async () => (await d.conversation()).includes("返答の途中"));
+    expect((await d.cut()).status).toBe(409);
+    expect(await d.conversation()).toEqual(["はじめ", "返答の途中"]);
+
+    const waiting = await boot();
+    await waiting.say("はじめ");
+    (waiting.core.tasks as unknown as { admissionHold: () => { wait: string; detail: string } }).admissionHold = () => ({ wait: "昇格待ち", detail: "test" });
+    expect((await waiting.screen("/api/conductor/send", { text: "順番待ち" })).status).toBe(200);
+    expect(waiting.core.db.conductorTask()!.queuedAt).not.toBeNull();
+    expect((await waiting.cut()).status).toBe(409);
+    expect(await waiting.conversation()).toEqual(["はじめ"]);
   });
 });

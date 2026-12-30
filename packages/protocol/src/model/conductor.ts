@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentEvent } from "../events.ts";
 
 /**
  * One operation the conductor asks the app for, written in its reply as a `switchboard-conduct` fence. The app carries it
@@ -36,3 +37,19 @@ export function readConductFence(json: string): ConductFence {
   const r = ConductOp.safeParse(value);
   return r.success ? { ok: true, op: r.data } : { ok: false, why: "形に合いません" };
 }
+
+/**
+ * Whether an event of the conductor's Task is something that arrived for the person: the end of a reply, and every record
+ * the app puts into the conversation (`conduct.*`, kinds added later included) but the line where it is parted. What the
+ * person wrote is not.
+ */
+export function countsAsUnread(ev: AgentEvent): boolean {
+  return ev.t === "session.end" || (ev.t.startsWith("conduct.") && ev.t !== "conduct.cut");
+}
+
+/**
+ * How far the person has seen the conductor's conversation: `readSeq` is the number of its event up to which they have,
+ * `unread` how many of what arrived lies after it. `taskId` is null while there is no conversation.
+ */
+export const ConductorRead = z.object({ taskId: z.string().nullable(), readSeq: z.number().int().min(0), unread: z.number().int().min(0) });
+export type ConductorRead = z.infer<typeof ConductorRead>;

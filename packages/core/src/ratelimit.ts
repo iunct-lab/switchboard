@@ -404,6 +404,11 @@ export class RateLimitResumer {
     return had;
   }
 
+  /** Whether the budget read a GitHub plan of the task waits for is under way: `resumeAt` is not set yet. */
+  planning(taskId: string): boolean {
+    return [...this.githubPending].some((key) => key.startsWith(`${taskId}#`));
+  }
+
   /** Tasks waiting on a limit (resumeAt set), soonest first. */
   pending(): Task[] {
     return this.db.listTasksWithResume();

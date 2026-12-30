@@ -128,6 +128,46 @@ export class EventQueries extends TaskQueries {
     return rows.map((r) => JSON.parse(r.json));
   }
 
+  /** The Task's last event whose stored JSON begins with one of the prefixes (constants of the callers, not input). */
+  private lastEventOf(taskId: string, ...prefixes: string[]): AgentEvent | null {
+    const part = (prefix: string) => `SELECT seq, json FROM events WHERE task_id = ?1 AND substr(json, 1, ${prefix.length}) = '${prefix}'`;
+    const r = this.sqlite.query(`${prefixes.map(part).join(" UNION ALL ")} ORDER BY seq DESC LIMIT 1`).get(taskId) as { json: string } | null;
+    return r ? JSON.parse(r.json) : null;
+  }
+
+  /** Who parted the conductor's conversation, while nothing was said since; null = it was not parted, or a message followed. */
+  conductorCut(taskId: string): Extract<AgentEvent, { t: "conduct.cut" }>["by"] | null {
+    const ev = this.lastEventOf(taskId, '{"t":"conduct.cut",', '{"t":"message.delta","role":"user"');
+    return ev?.t === "conduct.cut" ? ev.by : null;
+  }
+
+  /** Whether a session of the conductor's started since its conversation was last parted (or at all, when it never was). */
+  conductorSessionStarted(taskId: string): boolean {
+    return this.lastEventOf(taskId, '{"t":"conduct.cut",', '{"t":"session.start",')?.t === "session.start";
+  }
+
+  /**
+   * Since when a conversation goes on (its first event, epoch ms; null = nothing is recorded) and how many messages were
+   * written into it: what the conductor's screen says of the whole, of which it holds the last page alone. The count's
+   * predicate is the partial index's (`events_user_say`).
+   */
+  conversationSpan(taskId: string): { since: number | null; exchanges: number } {
+    const first = this.sqlite.query("SELECT ts FROM events WHERE task_id = ? ORDER BY seq LIMIT 1").get(taskId) as { ts: number } | null;
+    const said = this.sqlite.query("SELECT count(*) AS n FROM events INDEXED BY events_user_say WHERE task_id = ? AND substr(json, 1, 34) = '{\"t\":\"message.delta\",\"role\":\"user\"'").get(taskId) as { n: number };
+    return { since: first?.ts ?? null, exchanges: said.n };
+  }
+
+  /**
+   * How many events after `seq` arrived for the person (`countsAsUnread` in SQL: the ends of turns, and the app's records
+   * but `conduct.cut`). Reads the events after `seq` alone, by the primary key.
+   */
+  unreadSince(taskId: string, seq: number): number {
+    const r = this.sqlite
+      .query("SELECT count(*) AS n FROM events WHERE task_id = ? AND seq > ? AND (substr(json, 1, 18) = '{\"t\":\"session.end\"' OR (substr(json, 1, 14) = '{\"t\":\"conduct.' AND substr(json, 1, 18) <> '{\"t\":\"conduct.cut\"'))")
+      .get(taskId, seq) as { n: number };
+    return r.n;
+  }
+
   /** When the task's last `session.end` was written (epoch ms); null when it never ended a turn. */
   lastTurnEndedAt(taskId: string): number | null {
     const end = '{"t":"session.end",';

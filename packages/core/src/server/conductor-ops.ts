@@ -13,6 +13,7 @@ import { findGrantSentences, parseMergeGrants } from "../merge-grants.ts";
 import { inReleaseFolder, RELEASE_FOLDER_CLOSED } from "../release-folder.ts";
 import { isWorking } from "../task-status.ts";
 import { noSendReason, takeWords, type Heard } from "./conductor.ts";
+import { awaitReturn } from "./conductor-returns.ts";
 import type { ServerContext } from "./context.ts";
 import { isConfigAsk } from "./workspace-config.ts";
 
@@ -182,7 +183,12 @@ export async function runConductOps(sc: Context, taskId: string, turn: { found: 
     }
     done.add(JSON.stringify(f.op));
     try {
-      record(f.op, await carryOut(sc, f.op, words));
+      // read before the words go: the Task's next end from here is the answer to them
+      const since = f.op.op === "send" ? sc.db.nextSeq(f.op.taskId) : 0;
+      const result = await carryOut(sc, f.op, words);
+      record(f.op, result);
+      // every operation but an answer to a question sets a Task to work, whose end is told in the conversation
+      if (result.ok && result.taskId && f.op.op !== "answer") awaitReturn(sc, result.taskId, since);
     } catch (e) {
       record(f.op, refused(f.op, String((e as Error).message ?? e), taskOf(sc, f.op)));
     }

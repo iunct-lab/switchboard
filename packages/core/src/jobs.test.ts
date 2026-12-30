@@ -208,18 +208,19 @@ describe("jobs", () => {
     }
   });
 
-  test("outline dups and the other switches: the argv is the daemon's ops-kit outline build on the Task's runner, with the checkout; the request takes only ref, attach and dups (no fresh: an outline is built again every time)", async () => {
+  test("outline dups and the other switches: the argv is the daemon's ops-kit outline build on the Task's runner, with the checkout; the request takes only ref, since, attach and dups (no fresh and no resume: an outline is built again every time)", async () => {
     const out = join(root, "outline-out", "outline.html");
     expect(existsSync(DAEMON_OPS_KIT)).toBe(true);
     expect(DAEMON_OPS_KIT.startsWith(repo)).toBe(false);
-    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", result: "/u/result.json", ref: "v1.2.0", attach: true, dups: true })).toEqual({
-      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--runner", "claude", "--out", out, "--usage", "/u/claude.jsonl", "--result", "/u/result.json", "--attach", "--dups"],
+    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", result: "/u/result.json", ref: "v1.2.0", since: "v1.1.0", attach: true, dups: true })).toEqual({
+      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--since", "v1.1.0", "--runner", "claude", "--out", out, "--usage", "/u/claude.jsonl", "--result", "/u/result.json", "--attach", "--dups"],
       tail: "",
     });
     expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "codex", out, usage: "/u/codex.jsonl", result: "/u/result.json" }).argv).toEqual(["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--runner", "codex", "--out", out, "--usage", "/u/codex.jsonl", "--result", "/u/result.json"]);
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, dups: true }).success).toBe(true);
-    // `fresh` is gone: a request that still names it is refused, so no run can ask for the old full count
-    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, fresh: true }).success).toBe(false);
+    // what is gone is refused, not passed over
+    for (const gone of [{ fresh: true }, { resume: 3 }]) expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, ...gone }).success).toBe(false);
+    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, since: "-x" }).success).toBe(false);
     // a request names no command: an extra field is refused by the schema, and a ref that starts with a dash is a flag, so it is refused too
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, command: "rm -rf /" }).success).toBe(false);
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, ref: "-x" }).success).toBe(false);
@@ -324,74 +325,52 @@ describe("jobs", () => {
     expect(sessions("t-outline-session-codex")).toEqual([{ session: "th-1", input_tokens: 1000 }, { session: "th-2", input_tokens: 500 }]);
   });
 
-  test("outline --resume: the argv names the failed job's state folder (built by the daemon from its id); only a failed or aborted outline of the same repository is continued (else 400); a failed run that kept its state says how to continue, in one line", async () => {
-    const out = join(root, "outline-resume", "outline.html");
-    const state = join(root, "jobs", "7", "outline-state");
-    const built = jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", result: "/u/result.json", resumeState: state }).argv;
-    expect(built.slice(built.indexOf("--resume"), built.indexOf("--resume") + 2)).toEqual(["--resume", state]);
-    expect(built).not.toContain("--state");
-    expect(built).not.toContain("--ref");
-    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, resume: 3 }).success).toBe(true);
-    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, resume: 0 }).success).toBe(false);
-    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, resume: "3" }).success).toBe(false);
-
-    const outlineJob = (status: "fail" | "pass" | "aborted", cwd = repo, kind: "outline" | "local-ci" = "outline", key = "") => {
-      const j = db.insertJob({ kind, taskId: "t1", pr: kind === "outline" ? 0 : 12, runner: kind === "outline" ? "claude" : null, cwd, startedAt: Date.now(), repo: key, head: null, as: null, kinds: [] });
-      db.finishJob(j.id, { status, exitCode: status === "pass" ? 0 : 1, summary: "", endedAt: Date.now() });
-      return j.id;
-    };
-    const refusedStatus = (resume: number) => {
-      const { deps } = fake("exit 0");
-      try {
-        requestJob(deps, { kind: "outline", taskId: "t1", cwd: repo, resume });
-        return 0;
-      } catch (e) {
-        return (e as JobError).status;
-      }
-    };
-    const failed = outlineJob("fail");
-    const aborted = outlineJob("aborted");
-    expect(refusedStatus(999_999)).toBe(400);
-    expect(refusedStatus(outlineJob("pass"))).toBe(400);
-    expect(refusedStatus(outlineJob("fail", repo, "local-ci"))).toBe(400);
-    const elsewhere = join(root, "elsewhere-checkout");
-    mkdirSync(elsewhere, { recursive: true });
-    Bun.spawnSync(["git", "init", "-q", elsewhere]);
-    expect(refusedStatus(outlineJob("fail", elsewhere))).toBe(400);
-    // a checkout that is gone: the job's own record of the repository tells
-    const gone = join(root, "gone-checkout");
-    expect(refusedStatus(outlineJob("fail", gone, "outline", "acme/other"))).toBe(400);
-    expect(refusedStatus(outlineJob("fail", gone, "outline", "acme/app"))).toBe(0);
-
-    const seen: ResolvedJobRequest[] = [];
-    const { deps, ended } = fake("exit 0");
+  test("an outline counts its changes from the newest kept page of the repository that is before the version asked for; one the request names wins, and with none the kit decides", () => {
+    const app = join(root, "outline-since");
+    mkdirSync(app);
+    const git = (...args: string[]) => sh(app, "git", "-c", "user.email=t@t", "-c", "user.name=t", ...args);
+    git("init", "-q");
+    const shas = ["v1.0.0", "v1.1.0", "v1.2.0"].map((tag) => {
+      git("commit", "-q", "--allow-empty", "-m", tag);
+      git("tag", tag);
+      return Bun.spawnSync(["git", "-C", app, "rev-parse", "HEAD"]).stdout.toString().trim();
+    });
+    db.insertTask(mkTask("t-outline-since", app));
+    const { deps } = fake("exit 0");
+    let since: string | undefined;
     deps.command = (r) => {
-      seen.push(r);
-      return { argv: ["sh", "-c", "exit 0"], tail: "" };
+      since = r.kind === "outline" ? r.since : undefined;
+      return { argv: ["true"], tail: "" };
     };
-    const job = requestJob(deps, { kind: "outline", taskId: "t1", cwd: repo, resume: failed });
-    expect(seen[0]).toMatchObject({ kind: "outline", resumeState: join(root, "jobs", String(failed), "outline-state") });
-    await ended;
-    expect(db.getJob(job.id)!.status).toBe("pass");
-    expect(refusedStatus(aborted)).toBe(0);
-    await Bun.sleep(0);
-
-    // a failed run whose folder holds the run's state names the continuation once; one without the state does not
-    const withState = fake('mkdir -p "$J/outline-state" && echo "{}" > "$J/outline-state/run.json"; echo "usage limit, resets 5pm" >&2; exit 1');
-    const stated = requestJob(withState.deps, { kind: "outline", taskId: "t1", cwd: repo });
-    const stoppedEnd = await withState.ended;
-    expect(stoppedEnd.status).toBe("fail");
-    expect(stoppedEnd.summary!.split("\n").filter((l) => l.startsWith("続き:"))).toEqual([`続き: ops-kit job request outline --resume ${stated.id}`]);
-    const bare = fake("exit 1");
-    const bareJob = requestJob(bare.deps, { kind: "outline", taskId: "t1", cwd: repo });
-    const bareEnd = await bare.ended;
-    expect(bareEnd.summary).not.toContain("続き:");
-    expect(bareEnd.id).toBe(bareJob.id);
+    const ask = (extra: { ref?: string; since?: string } = {}) => {
+      const job = requestJob(deps, { kind: "outline", taskId: "t-outline-since", cwd: app, ...extra });
+      return { job, since };
+    };
+    const first = ask();
+    expect(first.since).toBeUndefined();
+    const keep = (head: string, repoKey = first.job.repo) => {
+      const j = db.insertJob({ kind: "outline", taskId: "t-outline-since", pr: 0, runner: "claude", cwd: app, startedAt: Date.now(), repo: repoKey, head: null, as: null, kinds: [] });
+      db.setJobResult(j.id, { head, result: {} });
+    };
+    // the page of another repository
+    keep(shas[1]!, "acme/other");
+    expect(ask().since).toBeUndefined();
+    keep(shas[0]!);
+    // v1.1.0 came between: the page of v1.2.0 counts from v1.0.0, not from the tag before
+    expect(ask().since).toBe(shas[0]);
+    expect(ask({ since: "v1.1.0" }).since).toBe("v1.1.0");
+    // the same version again: from the page before it
+    keep(shas[2]!);
+    expect(ask().since).toBe(shas[0]);
+    // a page of a later version, or of a commit this clone does not have, is not before it
+    keep("f".repeat(40));
+    expect(ask({ ref: "v1.1.0" }).since).toBe(shas[0]);
+    expect(ask({ ref: "v1.0.0" }).since).toBeUndefined();
   });
 
   /**
    * The app keeps an outline's page as an artifact of the Task: the real `ops-kit outline build` (no `command`) on a repository
-   * whose skeleton has no scope, so no runner is called, into a real artifact store. Only `gh` is a fake: it fails.
+   * whose files are all left out, so no runner is called, into a real artifact store. Only `gh` is a fake: it fails.
    */
   function outlineFixture(name: string) {
     const dir = join(root, `outline-keep-${name}`);
@@ -401,16 +380,16 @@ describe("jobs", () => {
     mkdirSync(bin);
     writeFileSync(join(bin, "gh"), "#!/bin/sh\necho 'gh: no such release' >&2\nexit 1\n", { mode: 0o755 });
     const git = (...args: string[]) => sh(app, "git", "-c", "user.email=t@t", "-c", "user.name=t", ...args);
-    const commit = (skeleton: string[], tag: string) => {
-      writeFileSync(join(app, "ops.config.json"), JSON.stringify({ outline: { skeleton } }));
-      writeFileSync(join(app, "skeleton.json"), JSON.stringify({ scopes: [] }));
+    const commit = (details: string[], tag: string) => {
+      writeFileSync(join(app, "ops.config.json"), JSON.stringify({ outline: { leaveOut: [{ name: "all", pattern: "." }], details } }));
+      writeFileSync(join(app, "details.json"), "{}");
       git("add", "-A");
-      git("commit", "-q", "-m", tag);
+      git("commit", "-q", "-m", `chore: ${tag}`);
       git("tag", tag);
     };
     git("init", "-q");
     commit(["false"], "v1.1.0");
-    commit(["cat", "skeleton.json"], "v1.2.0");
+    commit(["cat", "details.json"], "v1.2.0");
     const task = mkTask(`t-outline-keep-${name}`, app);
     db.insertTask(task);
     const store = new ArtifactStore(db, join(dir, "artifacts"), { privateTmp: () => undefined, deny: [], tmpRoots: [] });
@@ -446,6 +425,8 @@ describe("jobs", () => {
     expect(kept.map((a) => a.title)).toEqual(["全体像 v1.2.0"]);
     expect(readFileSync(t.store.fileOf(kept[0]!, kept[0]!.entry!)!, "utf8")).toBe(readFileSync(join(t.folder(end.id), "outline.html"), "utf8"));
     expect(end.summary).toContain("\n成果物: 全体像 v1.2.0\nログ: ");
+    // the next page counts its changes from this version
+    expect(end.head).toBe(Bun.spawnSync(["git", "-C", t.task.cwd, "rev-parse", "v1.2.0"]).stdout.toString().trim());
   }, 60_000);
 
   test("an outline that failed keeps its page when one was written (the attachment failed), and nothing when none was", async () => {
@@ -454,10 +435,12 @@ describe("jobs", () => {
     expect(failed.status).toBe("fail");
     expect(failed.summary).toContain("gh: no such release");
     expect(attach.kept().map((a) => a.title)).toEqual(["全体像 v1.2.0"]);
+    expect(failed.head).toBe(Bun.spawnSync(["git", "-C", attach.task.cwd, "rev-parse", "v1.2.0"]).stdout.toString().trim());
     const nopage = outlineFixture("nopage");
     const none = await nopage.run({ ref: "v1.1.0" });
     expect(none.status).toBe("fail");
     expect(nopage.kept()).toEqual([]);
+    expect(none.head).toBeNull();
     expect(none.summary).not.toContain("成果物:");
   }, 60_000);
 
@@ -470,6 +453,8 @@ describe("jobs", () => {
     expect(end.status).toBe("pass");
     expect(t.ends.length).toBe(1);
     expect(end.summary).toContain("\n成果物: 登録できませんでした（the store is full second line）\n");
+    // a page nobody can open is not what the next one counts from
+    expect(end.head).toBeNull();
   }, 60_000);
 
   test("an outline job that is ended by a daemon's start keeps one artifact, also when it was added before the daemon stopped", () => {
@@ -479,7 +464,7 @@ describe("jobs", () => {
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "exit"), "0\n");
     writeFileSync(join(folder, "outline.html"), "<h1>page</h1>");
-    writeFileSync(join(folder, "result.json"), JSON.stringify({ name: "v1.2.0" }));
+    writeFileSync(join(folder, "result.json"), JSON.stringify({ name: "v1.2.0", sha: "a".repeat(40) }));
     db.setJobPid(j.id, 999_999_999, "boot-now");
     t.store.addCopy(t.task, join(folder, "outline.html"), "全体像 v1.2.0");
     recoverJobs(t.deps);
@@ -2046,7 +2031,7 @@ describe("/api/jobs", () => {
     const home = join(root, "home-outline");
     const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
     // the fake leaves what the kit leaves: the page, then the result that names its version
-    const core = await startServer(cfg, [], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: () => ({ argv: ["sh", "-c", `echo '<h1>page</h1>' > "$J/outline.html"; echo '{"name":"v1.2.0"}' > "$J/result.json"`], tail: "" }) });
+    const core = await startServer(cfg, [], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: () => ({ argv: ["sh", "-c", `echo '<h1>page</h1>' > "$J/outline.html"; echo '{"name":"v1.2.0","sha":"${"a".repeat(40)}"}' > "$J/result.json"`], tail: "" }) });
     try {
       core.db.insertTask(mkTask("t8", repo));
       const base = `http://127.0.0.1:${core.server.port}`;

@@ -162,7 +162,7 @@ export function ShadowTag(props: { task: Pick<Task, "shadowOf" | "shadowStopped"
  * A copy button. `text` is read when pressed, so a running task copies what has come so far; `partial` says so on
  * the button. Always shown (not on hover): a phone has no hover. A failure goes to `onError` instead of doing nothing.
  */
-export function CopyButton(props: { text: () => string; partial?: boolean; label?: string; onError: (msg: string) => void }) {
+export function CopyButton(props: { text: () => string | Promise<string>; partial?: boolean; label?: string; onError: (msg: string) => void }) {
   const label = props.label ?? t(m.copy);
   const [done, setDone] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);

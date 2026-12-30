@@ -15,6 +15,7 @@ import { ReleasePanel } from "./ReleasePanel.tsx";
 import { ReleaseAutoFields } from "./ReleaseAutoFields.tsx";
 import { PolicySettings } from "./PolicySettings.tsx";
 import { CliUpdateSettings } from "./CliUpdateSettings.tsx";
+import { HeavyLimitsSettings } from "./HeavyLimitsSettings.tsx";
 import { EventsArchiveCard } from "./EventsArchiveCard.tsx"; import { ConductorSettings } from "./ConductorSettings.tsx";
 import { EffortSelect } from "./EffortSelect.tsx";
 import { isReviewRow, ReviewJobCells } from "./ReviewJobCells.tsx";
@@ -274,6 +275,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
         </div>
         {reset.sweep}
       </SettingsCard>
+      <SettingsCard title={t(settings.heavyCard)} className="tunables"><HeavyLimitsSettings Field={NumberField} onError={props.onError} reset={(onClick) => <ResetButton disabled={saving} onClick={onClick} />} /></SettingsCard>
       {/* the tunables: saved on blur / Enter; 既定に戻す puts back the values this card shows (RESETTABLE_CARDS) */}
       <SettingsCard title={t(settings.usage)} className="tunables">
         <div className="hint">{t(settings.usageWait)}</div>

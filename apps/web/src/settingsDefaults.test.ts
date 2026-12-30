@@ -28,8 +28,10 @@ describe("RESETTABLE_CARDS", () => {
     // モデルの価格 is a list of rows the user added (each row has its own 消す), not a value with a default
     expect(saving.filter((k) => k !== "prices").sort()).toEqual([...cards].sort());
     for (const card of cards) expect({ card, reset: drawn[card]!.includes(`{reset.${card}}`) }).toEqual({ card, reset: true });
-    // the button is drawn by `reset` (and by the block of one runner): no card builds its own patch
-    expect([...source.matchAll(/<ResetButton\b/g)]).toHaveLength(2);
+    // the button is drawn by `reset` (and by the block of one runner): no card builds its own patch. The third is handed to
+    // 重い処理の枠, whose values are not the daemon's settings: it sends its reset to its own API
+    expect([...source.matchAll(/<ResetButton\b/g)]).toHaveLength(3);
+    expect(drawn.heavyCard).toContain("reset={(onClick) => <ResetButton disabled={saving} onClick={onClick} />}");
     expect(source).toContain("[card, <ResetButton key={card} disabled={saving} onClick={() => save(resetCard(card, d, s))} />]");
   });
 

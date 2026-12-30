@@ -3,7 +3,7 @@ import type { BacklogIssueData, BacklogProjectItemData, BacklogRecord, BacklogRe
 import { localBacklogSource } from "../backlog-gh.ts";
 import { withoutMarker } from "../backlog-merge.ts";
 import { changeLinks, childNumbersOf, projectItemOf, shownRecords, storedChildren, storedIssueStates, waitingChildrenOf } from "../backlog-stored.ts";
-import { endedBefore, reportOf, reportsDue, type EndedBefore, type ReportIssue } from "../conductor-report.ts";
+import { endedBefore, mergedPulls, reportOf, reportsDue, type EndedBefore, type ReportIssue } from "../conductor-report.ts";
 import { conductorTask, ensureConductor } from "./conductor.ts";
 import type { ServerContext } from "./context.ts";
 
@@ -104,7 +104,11 @@ function reportWorkspace(sc: Parameters<typeof reportDone>[0], ws: Workspace, no
   const children = new Map(storedChildren(db, ws, due.flatMap((d) => d.pbi.children), changeLinks(db, ws)).map((c) => [c.number, c]));
   for (const { pbi, state, endedAt } of due) {
     const { issue, closedTasks } = pbi;
-    const artifacts = db.listStageTasks(ws.id, issue.number).flatMap((t) => db.listArtifacts(t.id));
-    sc.tasks.record(id, reportOf({ workspace: ws, id: pbi.id, issue: { ...issue, body: withoutMarker(issue.body) }, state, endedAt, closedTasks, children: pbi.children.flatMap((n) => children.get(n) ?? []), artifacts }));
+    const stageTasks = db.listStageTasks(ws.id, issue.number);
+    const artifacts = stageTasks.flatMap((t) => db.listArtifacts(t.id));
+    const own = pbi.children.flatMap((n) => children.get(n) ?? []);
+    // the jobs record a repository in lower case; a Task that is gone cannot be opened
+    const jobs = db.jobsOf(source.repository.toLowerCase(), own.flatMap(mergedPulls)).filter((j) => db.getTask(j.taskId));
+    sc.tasks.record(id, reportOf({ workspace: ws, id: pbi.id, issue: { ...issue, body: withoutMarker(issue.body) }, state, endedAt, closedTasks, children: own, artifacts, jobs, stageTasks }));
   }
 }

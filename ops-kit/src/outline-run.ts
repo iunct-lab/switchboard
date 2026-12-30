@@ -1,31 +1,24 @@
 /**
- * `ops-kit outline build` — one command that makes the overview page of a release. It reads the skeleton of the named version
- * (the repository's own command prints it, run in a checkout of that version), asks a runner about each distinct unit of the
- * skeleton (one file and one question, outline-facts.ts), checks that every entry of the skeleton is covered (outline.ts), then
- * assembles each scope's outputs (outline-assemble.ts) and renders the page (outline-render.ts). A unit that failed, or an entry
- * no unit covers, stops the run before any page is written.
+ * `ops-kit outline build` — one command that makes the overview page of a version: what was added since the page before, the
+ * structure, and what the repository puts out. The ground is what git has: every file of the version (outline-place.ts) and every
+ * commit since the version before (outline-summary.ts), so what nobody thought of is still on the page. Two calls of a runner sort
+ * and name them; a file with no place, or an answer of another shape, stops the build before any page is written.
  *
- * The runner only reads: codex in its read-only sandbox, claude with only the tools Read, Grep and Glob. A build asks every unit,
- * group and duplicate again, and reads nothing of an earlier build, except when it resumes a stopped run (`--resume`): then the
- * answers of that run (the same sha, its `run.json`) are copied, and a unit whose answer is of its current instructions is not
- * asked again (the group, links and duplicate checks are asked again).
- *
- * A build of named units (`--unit`) asks only those and writes no page. A build of the page keeps what the page is drawn from in
- * `<state>/page.json`, so `outline render --state` draws the same page again without a runner.
+ * The runner only reads: codex in its read-only sandbox, claude with no tools (with Read, Grep and Glob for the duplicates, which
+ * are judged from the code). Every build is made from nothing: no answer of an earlier build is read.
  */
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { z } from "zod";
+import { basename, dirname, join, resolve } from "node:path";
 import { OutlineConfig } from "./config.ts";
 import { withHeavySlot } from "./heavy.ts";
 import { IDLE_KILLED_LINE, runIdle } from "./idle-run.ts";
-import { assembleScope, coveredOf, resultKey } from "./outline-assemble.ts";
+import { OutlineDetails } from "./outline-details.ts";
 import { judgeDups } from "./outline-dups-run.ts";
-import { addLinks } from "./outline-links.ts";
-import { extractUnit, type UnitResult, type UnitRun } from "./outline-facts.ts";
-import { renderOutline, type RunStats } from "./outline-render.ts";
-import { type Ask, type MissingEntry, missingEntries, type OutlineCount, OutlineSkeleton, pool, RUNNERS } from "./outline.ts";
+import { placeFiles, sortOut } from "./outline-place.ts";
+import { renderOutline } from "./outline-render.ts";
+import { changesOf, summarize } from "./outline-summary.ts";
+import { type Ask, RUNNERS } from "./outline.ts";
 import { REVIEWER_ISOLATION, type Reviewer } from "./review-note.ts";
 
 /** A runner that is silent this long is stopped (claude prints its answer only at the end, so this is most of a long unit). */
@@ -43,11 +36,11 @@ const isolationEnv = (runner: Reviewer): Record<string, string> =>
 
 /**
  * The command of a runner that only reads: codex in its read-only sandbox (the answer goes to `outFile` with `-o`), claude with
- * only the tools Read, Grep and Glob (its answer is the `result` of its JSON standard output). The same isolation as a review (`REVIEWER_ISOLATION`):
+ * no tools, or only Read, Grep and Glob when it is to read the checkout (`code`) (its answer is the `result` of its JSON standard output). The same isolation as a review (`REVIEWER_ISOLATION`):
  * not the checkout's own rules, not the user's memory, MCP servers or plugins. `model` is passed when it is given.
  * Codex prints its events as JSON lines (`--json`), which carry the usage of each call.
  */
-export function runnerCommand(runner: Reviewer, cwd: string, outFile: string, model?: string): { argv: string[]; env: Record<string, string> } {
+export function runnerCommand(runner: Reviewer, cwd: string, outFile: string, model?: string, code = false): { argv: string[]; env: Record<string, string> } {
   const iso = REVIEWER_ISOLATION[runner];
   if (runner === "codex") {
     return {
@@ -58,7 +51,7 @@ export function runnerCommand(runner: Reviewer, cwd: string, outFile: string, mo
   // `--tools` is what the session has at all (not only what it may run without asking), and `dontAsk` refuses anything
   // else, so neither the user's nor the checkout's settings can widen it.
   // FORCE_PROMPT_CACHING_5M: the conversation is one turn, so it does not pay the price of a 1-hour cache write.
-  return { argv: ["claude", "-p", "--output-format", "json", ...(model ? ["--model", model] : []), "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", ...iso.args], env: { ...isolationEnv(runner), FORCE_PROMPT_CACHING_5M: "1" } };
+  return { argv: ["claude", "-p", "--output-format", "json", ...(model ? ["--model", model] : []), "--tools", code ? "Read,Grep,Glob" : "", "--permission-mode", "dontAsk", ...iso.args], env: { ...isolationEnv(runner), FORCE_PROMPT_CACHING_5M: "1" } };
 }
 
 /**
@@ -108,10 +101,10 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
  * and is cut when it is silent (`ops-kit idle-run`). The call's usage is added to `usageFile` (if given) before the exit code is
  * read, so a call that failed keeps what it used. Exit non-zero, or a silence cut, is an error.
  */
-export async function runPrompt(runner: Reviewer, prompt: string, cwd: string, outFile: string, model?: string, usageFile?: string): Promise<string> {
+export async function runPrompt(runner: Reviewer, prompt: string, cwd: string, outFile: string, model?: string, usageFile?: string, code = false): Promise<string> {
   const promptFile = `${outFile}.prompt`;
   writeFileSync(promptFile, prompt);
-  const { argv, env } = runnerCommand(runner, cwd, outFile, model);
+  const { argv, env } = runnerCommand(runner, cwd, outFile, model, code);
   const stdout: string[] = [];
   const r = await withHeavySlot(
     "outline",
@@ -131,90 +124,16 @@ export async function runPrompt(runner: Reviewer, prompt: string, cwd: string, o
 }
 
 /** The runner of a build: `runPrompt` with a folder for each answer (removed after it is read); each call's usage goes to `usage` when given. */
-export function runnerRun(runner: Reviewer, cwd: string, model?: string, usage?: string): UnitRun {
-  return async (prompt) => {
+export function runnerRun(runner: Reviewer, cwd: string, model?: string, usage?: string): Ask {
+  return async (prompt, opts) => {
     const work = mkdtempSync(join(tmpdir(), "outline.answer."));
     try {
-      return await runPrompt(runner, prompt, cwd, join(work, "answer.out"), model, usage);
+      return await runPrompt(runner, prompt, cwd, join(work, "answer.out"), model, usage, opts?.code);
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
   };
 }
-
-/** A build that is refused as a misuse: a state folder that cannot be continued, or options that do not go together. */
-export class BuildRefused extends Error {}
-
-/** `units` is there only for a run of some units (`--unit`). */
-const RunFile = z.object({ ref: z.string(), sha: z.string(), units: z.array(z.string()).optional() });
-
-/** The `run.json` of a state folder: the ref and sha its build ran with, and the units it was limited to. */
-export function readRunFile(stateDir: string): z.infer<typeof RunFile> {
-  const file = join(stateDir, "run.json");
-  let saved: z.infer<typeof RunFile> | undefined;
-  try {
-    saved = RunFile.parse(JSON.parse(readFileSync(file, "utf8")));
-  } catch {
-    throw new BuildRefused(`--resume: ${file} が無い、または読めない（止まった回の state フォルダを渡す）`);
-  }
-  return saved;
-}
-
-/** What the page of a finished build is drawn from, besides the sources of its version (`<state>/page.json`). */
-const PageFile = z.object({
-  at: z.string(),
-  sha: z.string(),
-  stats: z.object({ units: z.number(), disputed: z.number(), verifiedNo: z.number(), rejectedQuotes: z.number(), groups: z.array(z.string()) }),
-  // the build's own counts, taken as they were written: a check stricter than the build's would refuse a page it drew
-  counts: z.array(z.custom<OutlineCount>((v) => typeof v === "object" && v !== null)),
-});
-type PageFile = z.infer<typeof PageFile>;
-
-/** A resumed build continues only a run of the same sha as this build (the answers of another version are not used). */
-function checkSameRun(saved: z.infer<typeof RunFile>, sha: string, stateDir: string): void {
-  if (saved.sha !== sha) throw new BuildRefused(`--resume: ${stateDir} の版（sha）が今の回と違う。続けられない`);
-}
-
-export type BuildOptions = {
-  repo: string;
-  ref: string;
-  runner: Reviewer;
-  /** How many units are asked at a time. */
-  parallel: number;
-  /** How many times each unit is asked (the answers that are matched). */
-  passes?: number;
-  /** The model of the runner (`--model`); omitted, the repository's `outline.model`, else the runner's own default. */
-  model?: string;
-  /** The folder the build writes its answers to: empty when the build starts (the command checks it). */
-  stateDir: string;
-  /**
-   * Continues a stopped run: the state folder of that run. Its `run.json` must have this build's sha; its contents are copied into
-   * `stateDir` (the source is not changed), and a unit answered there with its current instructions is not asked again.
-   */
-  resumeFrom?: string;
-  /**
-   * Asks only the units of these files (of the skeleton) and writes no page. A resumed build takes the files of the stopped run,
-   * so it is not given with `resumeFrom`.
-   */
-  units?: string[];
-  out: string;
-  /** Where each runner call's usage is added (`appendRunnerUsage`); omitted, nothing is written (a run from a terminal). */
-  usage?: string;
-  attach: boolean;
-  /** Where the version's name (`{"name": …}`: the tag, else the first 12 letters of the sha) goes once the page is written whole. */
-  result?: string;
-  /** Judges the duplicates of the counts into `<stateDir>/dups/latest.json` after the page is written. */
-  dups?: boolean;
-  run?: UnitRun;
-  now?: () => Date;
-  /** One line per unit (and per grouping) of progress, as the run goes. */
-  log?: (line: string) => void;
-};
-
-export type BuildResult =
-  | { ok: true; partial?: false; page: string; units: number; resumed: number; groups: number; tag?: string; dups?: { judged: number; failed: number } }
-  | { ok: true; partial: true; units: number; resumed: number; dups?: undefined }
-  | { ok: false; missing: MissingEntry[]; failed: string[] };
 
 const git = (cwd: string, ...args: string[]): string => {
   const p = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
@@ -230,24 +149,13 @@ async function runIn(cwd: string, argv: string[]): Promise<string> {
   return out;
 }
 
-/** The repository's own skeleton command, read from the checkout of the version (its `ops.config.json`'s `outline`). */
+/** The `outline` settings of a version, read from its own `ops.config.json`. */
 function outlineConfigOf(checkout: string): OutlineConfig {
   const file = join(checkout, "ops.config.json");
   if (!existsSync(file)) throw new Error("この版に ops.config.json が無い");
   const json = JSON.parse(readFileSync(file, "utf8"));
   if (!json || typeof json !== "object" || !("outline" in json)) throw new Error("ops.config.json に outline の鍵が無い");
   return OutlineConfig.parse(json.outline);
-}
-
-type SkeletonRead = { cfg: OutlineConfig; skeleton: OutlineSkeleton; architectureHtml?: string };
-
-/** The skeleton and the diagram fragment of a checkout of a version. */
-async function readSkeleton(checkout: string): Promise<SkeletonRead> {
-  const cfg = outlineConfigOf(checkout);
-  const skeleton = OutlineSkeleton.parse(JSON.parse(await runIn(checkout, cfg.skeleton)));
-  const architecturePath = cfg.architecture ? resolve(checkout, cfg.architecture) : undefined;
-  const architectureHtml = architecturePath && existsSync(architecturePath) ? readFileSync(architecturePath, "utf8") : undefined;
-  return { cfg, skeleton, architectureHtml };
 }
 
 /** Runs `fn` in a temporary worktree of `repo` at `sha`, and removes the worktree afterwards. */
@@ -271,11 +179,6 @@ async function withCheckout<T>(repo: string, sha: string, fn: (checkout: string)
   }
 }
 
-/** The page of a build's answers: the one way a page is drawn, by the build and by the redraw. */
-function drawPage({ skeleton, architectureHtml }: SkeletonRead, page: PageFile): string {
-  return renderOutline({ skeleton, counts: page.counts, record: { at: page.at, sha: page.sha.slice(0, 12), stats: page.stats }, architectureHtml });
-}
-
 /** The newest `v*` tag of the local repository, by version (the default of `--ref`; nothing is fetched). */
 function latestTag(repo: string): string {
   const tag = git(repo, "tag", "-l", "v*", "--sort=-v:refname").split("\n")[0]!;
@@ -283,199 +186,145 @@ function latestTag(repo: string): string {
   return tag;
 }
 
-/**
- * Each distinct unit of the skeleton (one file and one question), once, however many scopes name it. Its texts are the texts of
- * every listing of it (a title is checked against them).
- */
-export function distinctUnits(skeleton: OutlineSkeleton): { file: string; ask: Ask; covers: string[]; texts?: string[] }[] {
-  const seen = new Map<string, { file: string; ask: Ask; covers: string[]; texts?: string[] }>();
-  for (const scope of skeleton.scopes) {
-    for (const u of scope.units) {
-      const k = resultKey(u.file, u.ask);
-      const prev = seen.get(k);
-      if (!prev) seen.set(k, { file: u.file, ask: u.ask, covers: u.covers, texts: u.texts });
-      else if (u.texts) prev.texts = [...new Set([...(prev.texts ?? []), ...u.texts])];
-    }
+/** The `v*` tag before a commit, nearest in its history (the default of `--since`); undefined when there is none. */
+function tagBefore(repo: string, sha: string): string | undefined {
+  try {
+    return git(repo, "describe", "--tags", "--abbrev=0", "--match", "v*", `${sha}^`);
+  } catch {
+    return undefined; // no tag before it, or the first commit
   }
-  return [...seen.values()];
 }
 
-const sumOf = (xs: UnitResult[], pick: (r: UnitResult) => number): number => xs.reduce((n, r) => n + pick(r), 0);
+/** The web address of `origin` (`https://<host>/<path>`), without a user or a password in it; undefined when it has none. */
+export function webOf(origin: string): string | undefined {
+  const m = /^(?:https?:\/\/(?:[^@/]*@)?|ssh:\/\/(?:[^@/]*@)?|[^@/:]+@)([^/:]+)(?::\d+)?[/:](.+?)(?:\.git)?\/?$/.exec(origin.trim());
+  return m ? `https://${m[1]}/${m[2]}` : undefined;
+}
 
-/**
- * Makes the page of the version `ref` of `repo`. Nothing is written when a unit failed (the failures are named) or an entry of the
- * skeleton is covered by no unit (the missing entries are named); the answers that were given are written to the state folder.
- */
+/** A build that is refused as a misuse: options that do not go together with the version. */
+export class BuildRefused extends Error {}
+
+export type BuildOptions = {
+  repo: string;
+  ref: string;
+  /** The version the changes are counted from, before `ref` in its history; omitted, the nearest `v*` tag before it. */
+  since?: string;
+  runner: Reviewer;
+  /** The model of the runner (`--model`); omitted, the repository's `outline.model`, else the runner's own default. */
+  model?: string;
+  /** The folder the build writes its answers to: empty when the build starts (the command checks it). */
+  stateDir: string;
+  out: string;
+  /** Where each runner call's usage is added (`appendRunnerUsage`); omitted, nothing is written (a run from a terminal). */
+  usage?: string;
+  attach?: boolean;
+  /** Where the version (`{"name", "sha"}`: the tag, else the first 12 letters of the sha; the whole sha) goes once the page is written whole. */
+  result?: string;
+  /** Judges the duplicates into `<stateDir>/dups/latest.json` after the page is written. */
+  dups?: boolean;
+  ask?: Ask;
+  now?: () => Date;
+  log?: (line: string) => void;
+};
+
+export type BuildResult = { files: number; outputs: number; unknown: number; changes: number; features: number; unsorted: number; tag?: string; dups?: { judged: number; failed: number } };
+
+/** Makes the page of the version `ref` of `repo`. It throws, and writes no page, when a file has no place or an answer does not hold. */
 export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
-  const now = o.now ?? (() => new Date());
+  const at = (o.now ?? (() => new Date()))().toISOString();
   const log = o.log ?? (() => {});
-  const sha = git(o.repo, "rev-parse", "--verify", `${o.ref}^{commit}`);
-  const tags = git(o.repo, "tag", "--list", o.ref);
-  const tag = tags.split("\n").includes(o.ref) ? o.ref : undefined;
-  // the run's sha is written before anything is asked: a resumed run is checked against it, a new one records it
-  const resume = o.resumeFrom !== undefined;
-  const saved = o.resumeFrom !== undefined ? readRunFile(o.resumeFrom) : undefined;
-  if (saved) checkSameRun(saved, sha, o.resumeFrom!);
-  if (saved && o.units) throw new BuildRefused("--resume と --unit は一緒に使えない（続きは止まった回の単位を引き継ぐ）");
-  const only = saved ? saved.units : o.units;
-  if (only && (o.attach || o.dups)) throw new BuildRefused("一部の単位だけの回は文書を書かないので、--attach と --dups は使えない");
-  if (o.attach && !tag) throw new Error("--attach は Release のタグ（--ref にタグ名）の版にだけ使える");
+  const commitOf = (ref: string) => git(o.repo, "rev-parse", "--verify", `${ref}^{commit}`);
+  const sha = commitOf(o.ref);
+  const tag = git(o.repo, "tag", "--list", o.ref).split("\n").includes(o.ref) ? o.ref : undefined;
+  if (o.attach && !tag) throw new BuildRefused("--attach は Release のタグ（--ref にタグ名）の版にだけ使える");
+  const since = o.since ?? tagBefore(o.repo, sha);
+  const sinceSha = since === undefined ? undefined : commitOf(since);
+  if (sinceSha === sha || (sinceSha && git(o.repo, "merge-base", sinceSha, sha) !== sinceSha)) throw new BuildRefused(`--since: ${since} は ${o.ref} より前の版ではない`);
+  const name = tag ?? sha.slice(0, 12);
+  // a version named by its commit is shown by its tag, else short
+  const sinceName = since && sinceSha?.startsWith(since) ? git(o.repo, "tag", "--points-at", sinceSha).split("\n")[0] || since.slice(0, 12) : since;
   mkdirSync(o.stateDir, { recursive: true });
-  if (o.resumeFrom !== undefined) {
-    cpSync(o.resumeFrom, o.stateDir, { recursive: true });
-    // the stopped run's page material is not this run's
-    rmSync(join(o.stateDir, "page.json"), { force: true });
-  }
-  const work = mkdtempSync(join(tmpdir(), "outline.run."));
-  try {
-    return await withCheckout(o.repo, sha, async (checkout): Promise<BuildResult> => {
-      const read = await readSkeleton(checkout);
-      const { cfg, skeleton } = read;
-      const ask = o.run ?? runnerRun(o.runner, checkout, o.model ?? cfg.model, o.usage);
+  const keep = (file: string, value: unknown) => writeFileSync(join(o.stateDir, file), JSON.stringify(value, null, 1));
 
-      let units = distinctUnits(skeleton);
-      if (only) {
-        const known = new Set(units.map((u) => u.file));
-        const unknown = only.filter((f) => !known.has(f));
-        if (unknown.length) throw new BuildRefused(`--unit: 骨組みの単位に無いファイル: ${unknown.join(", ")}`);
-        units = units.filter((u) => only.includes(u.file));
-      }
-      writeFileSync(join(o.stateDir, "run.json"), JSON.stringify({ ref: o.ref, sha, units: only }));
-      const results = new Map<string, UnitResult>();
-      const failed: string[] = [];
-      let done = 0;
-      let resumed = 0;
-      await pool(units, o.parallel, async (unit) => {
-        let fromState = false;
-        try {
-          const r = await extractUnit({
-            unit,
-            cwd: checkout,
-            runner: o.runner,
-            passes: o.passes,
-            run: ask,
-            stateDir: o.stateDir,
-            resume,
-            onResumed: () => {
-              fromState = true;
-              resumed++;
-            },
-          });
-          results.set(resultKey(unit.file, unit.ask), r);
-          done++;
-          log(`[${done}/${units.length}] ${fromState ? "resumed" : "new"} ${unit.file} ${unit.ask} ${r.facts.length}`);
-        } catch (e) {
-          failed.push(`${unit.file} (${unit.ask}): ${(e as Error).message}`);
-          done++;
-          log(`[${done}/${units.length}] failed ${unit.file} ${unit.ask}`);
-        }
-      });
-      if (failed.length) return { ok: false, missing: [], failed };
+  return withCheckout(o.repo, sha, async (checkout) => {
+    const cfg = outlineConfigOf(checkout);
+    const ask = o.ask ?? runnerRun(o.runner, checkout, o.model ?? cfg.model, o.usage);
+    // `core.quotePath`: a name with letters outside ASCII is printed as it is
+    const names = (...args: string[]) => git(checkout, "-c", "core.quotePath=false", ...args);
+    const linesOf = (text: string) => text.split("\n").filter(Boolean);
 
-      if (only) return { ok: true, partial: true, units: results.size, resumed };
+    const leaveOut = cfg.leaveOut ?? [];
+    const version = sortOut(linesOf(names("ls-files")), leaveOut);
+    const placement = await placeFiles(checkout, version.files, ask);
+    keep("place.json", placement);
+    log(`placed ${version.files.length} files: ${placement.outputs.length} outputs, ${placement.unknown.length} unknown`);
 
-      const missing = missingEntries(skeleton, skeleton.scopes.map((s) => ({ scope: s.id, covered: coveredOf(s, results) })));
-      if (missing.length) return { ok: false, missing, failed: [] };
+    const details = OutlineDetails.parse(cfg.details ? JSON.parse(await runIn(checkout, cfg.details)) : {});
+    const range = sinceSha && `${sinceSha}..${sha}`;
+    const changes = range ? changesOf(names("log", "--no-merges", "--name-only", "--format=%x01%H%x02%s", range), placement, leaveOut) : [];
+    const added = new Set(range ? linesOf(names("diff", "--find-renames", "--diff-filter=A", "--name-only", sinceSha, sha)) : []);
+    const summary = await summarize(placement, changes, details, ask);
+    keep("summary.json", { ...summary, settings: [...summary.settings] });
+    log(`sorted ${changes.length} changes: ${summary.features.length} features, ${summary.unsorted.length} not sorted`);
 
-      const assembled: OutlineCount[] = [];
-      for (const scope of skeleton.scopes) {
-        const count = await assembleScope(scope, results, { run: ask, stateDir: o.stateDir, log });
-        assembled.push({ ...count, run: { runner: o.runner, at: now().toISOString() } });
-      }
-      // after every scope is counted: who makes each output and which settings decide it (one call per scope)
-      const counts = await addLinks(assembled, ask, { parallel: o.parallel, log });
-      const all = [...results.values()];
-      const title = (id: string): string => skeleton.scopes.find((s) => s.id === id)?.title ?? id;
-      const stats: RunStats = {
-        units: all.length,
-        disputed: sumOf(all, (r) => r.record.disputed.length),
-        verifiedNo: sumOf(all, (r) => r.record.verifiedNo.length),
-        rejectedQuotes: sumOf(all, (r) => r.record.rejectedQuotes.length),
-        groups: counts.filter((c) => c.groups).map((c) => title(c.scope)),
-      };
-      const material: PageFile = { at: now().toISOString(), sha, stats, counts };
-      writeFileSync(join(o.stateDir, "page.json"), JSON.stringify(material));
-      const page = drawPage(read, material);
-      writeFileSync(o.out, page);
-      // after the page is whole, before what may still fail: its presence says the page can be read
-      if (o.result) writeFileSync(o.result, JSON.stringify({ name: tag ?? sha.slice(0, 12) }));
-      if (o.attach && tag) {
+    const diagram = cfg.architecture && join(checkout, cfg.architecture);
+    const page = renderOutline({
+      title: details.title ?? `${basename(o.repo)} の全体像`,
+      at,
+      name,
+      sha,
+      since: sinceName,
+      web: originOf(o.repo),
+      version,
+      placement,
+      changes,
+      added,
+      timers: details.timers,
+      summary,
+      architectureHtml: diagram && existsSync(diagram) ? readFileSync(diagram, "utf8") : undefined,
+    });
+    writeFileSync(o.out, page);
+    // after the page is whole, before what may still fail: its presence says the page can be read
+    if (o.result) writeFileSync(o.result, JSON.stringify({ name, sha }));
+    if (o.attach && tag) {
+      const work = mkdtempSync(join(tmpdir(), "outline.attach."));
+      try {
         const named = join(work, `outline-${tag}.html`);
         writeFileSync(named, page);
         await runIn(o.repo, ["gh", "release", "upload", tag, named, "--clobber"]);
+      } finally {
+        rmSync(work, { recursive: true, force: true });
       }
-      // after the page and its attachment: the duplicates stop neither
-      const dups = o.dups
-        ? await judgeDups({ counts, stateDir: o.stateDir, run: ask, parallel: o.parallel, log, ref: o.ref, sha: sha.slice(0, 12), at: now().toISOString() })
-        : undefined;
-      return { ok: true, page, units: stats.units, resumed, groups: stats.groups.length, tag, dups };
-    });
-  } finally {
-    rmSync(work, { recursive: true, force: true });
+    }
+    // after the page and its attachment: the duplicates stop neither
+    const dups = o.dups ? await judgeDups({ summary, ask, stateDir: o.stateDir, ref: o.ref, sha: sha.slice(0, 12), at, log }) : undefined;
+    return { files: version.files.length, outputs: placement.outputs.length, unknown: placement.unknown.length, changes: changes.length, features: summary.features.length, unsorted: summary.unsorted.length, tag, dups };
+  });
+}
+
+function originOf(repo: string): string | undefined {
+  try {
+    return webOf(git(repo, "remote", "get-url", "origin"));
+  } catch {
+    return undefined; // no origin: the page has names and no links
   }
 }
 
 const BUILD_USAGE =
-  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--result <file.json>] [--attach] [--dups] [--resume <state dir>] [--unit <file>]...";
-const VALUE_FLAGS = new Set(["--repo", "--ref", "--out", "--runner", "--model", "--parallel", "--passes", "--state", "--usage", "--result", "--resume"]);
+  "outline build [--repo <dir>] [--ref <tag|sha>] [--since <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--state <dir>] [--usage <file.jsonl>] [--result <file.json>] [--attach] [--dups]";
+const VALUE_FLAGS = new Set(["--repo", "--ref", "--since", "--out", "--runner", "--model", "--state", "--usage", "--result"]);
 const SWITCH_FLAGS = new Set(["--attach", "--dups"]);
 
-const repoOf = (flag: string | undefined): string => resolve(flag ?? process.cwd());
-
-const REDRAW_USAGE = "outline render --state <dir> --out <file.html> [--repo <dir>]";
-
 /**
- * `ops-kit outline render --state`: draws the page of a finished build again from its `page.json` and the sources of its
- * version, with no runner. Exit 0 = written; 2 = a misuse, or a state or version that cannot be read.
+ * `ops-kit outline build`. Exit 0 = the page was written; 1 = no page (a file has no place, an answer does not hold, a run
+ * failed), or the attachment failed; 2 = a misuse. `ask` is the runner (the test gives a fake).
  */
-export async function runOutlineRedraw(args: string[], io: { out: (s: string) => void; err: (s: string) => void }): Promise<number> {
-  const flags = new Map<string, string>();
-  for (let i = 0; i < args.length; i += 2) {
-    const [name, value] = [args[i]!, args[i + 1]];
-    if (!["--state", "--out", "--repo"].includes(name) || value === undefined || value.startsWith("--")) {
-      io.err(`usage: ${REDRAW_USAGE}`);
-      return 2;
-    }
-    flags.set(name, value);
-  }
-  const state = flags.get("--state");
-  const out = flags.get("--out");
-  if (!state || !out) {
-    io.err(`usage: ${REDRAW_USAGE}`);
-    return 2;
-  }
-  const file = join(state, "page.json");
-  let page: PageFile;
-  try {
-    page = PageFile.parse(JSON.parse(readFileSync(file, "utf8")));
-  } catch {
-    io.err(`outline render: ${file} が無い、または読めない（描き直せるのは、文書を書くところまで進んだ回の state）`);
-    return 2;
-  }
-  try {
-    const repo = repoOf(flags.get("--repo"));
-    const html = await withCheckout(repo, readRunFile(state).sha, async (checkout) => drawPage(await readSkeleton(checkout), page));
-    writeFileSync(out, html);
-  } catch (e) {
-    io.err(`outline render: ${(e as Error).message}`);
-    return 2;
-  }
-  io.out(`outline: wrote ${resolve(out)}`);
-  return 0;
-}
-
-/**
- * `ops-kit outline build`. Exit 0 = the page was written (with `--unit`: the named units were answered); 1 = an entry is not covered or a unit failed (no page; each on its own
- * line), or a run failed; 2 = a misuse. `run` is the runner (the test gives a fake).
- */
-export async function runOutlineBuild(args: string[], io: { out: (s: string) => void; err: (s: string) => void }, run?: UnitRun): Promise<number> {
+export async function runOutlineBuild(args: string[], io: { out: (s: string) => void; err: (s: string) => void }, ask?: Ask): Promise<number> {
   const flags = new Map<string, string>();
   const switches = new Set<string>();
-  const unitFiles: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (SWITCH_FLAGS.has(a)) switches.add(a);
-    else if (a === "--unit" && args[i + 1] !== undefined && !args[i + 1]!.startsWith("--")) unitFiles.push(args[++i]!);
     else if (VALUE_FLAGS.has(a) && args[i + 1] !== undefined && !args[i + 1]!.startsWith("--")) flags.set(a, args[++i]!);
     else {
       io.err(`usage: ${BUILD_USAGE}`);
@@ -484,71 +333,37 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
   }
   const out = flags.get("--out");
   const runner = (flags.get("--runner") ?? "claude") as Reviewer;
-  const parallel = Number(flags.get("--parallel") ?? 4);
-  const passes = Number(flags.get("--passes") ?? 2);
-  if (!out || !(RUNNERS as readonly string[]).includes(runner) || !Number.isInteger(parallel) || parallel < 1 || !Number.isInteger(passes) || passes < 1) {
+  if (!out || !(RUNNERS as readonly string[]).includes(runner)) {
     io.err(`usage: ${BUILD_USAGE}`);
     return 2;
   }
-  const repo = repoOf(flags.get("--repo"));
+  const repo = resolve(flags.get("--repo") ?? process.cwd());
   const outPath = resolve(out);
-  // a build starts from nothing: the answers are written to a folder that is empty when the build starts (`--resume` copies the
-  // answers of a stopped run into it, after its `run.json` is checked in `buildOutline`)
-  const resumeFrom = flags.get("--resume") === undefined ? undefined : resolve(flags.get("--resume")!);
-  const stateDir = flags.get("--state") ?? join(dirname(outPath), "outline-state");
-  let busy: boolean;
+  const stateDir = resolve(flags.get("--state") ?? join(dirname(outPath), "outline-state"));
   try {
-    busy = existsSync(stateDir) && readdirSync(stateDir).length > 0;
-  } catch (e) {
-    io.err(`outline build: ${stateDir} を読めない: ${(e as Error).message}`);
-    return 2;
-  }
-  if (busy) {
-    io.err(`outline build: ${stateDir} に前の回の答えが残っています。空のフォルダか、無いフォルダを --state で渡す`);
-    return 2;
-  }
-  try {
-    // a resumed build takes the ref of the stopped run unless `--ref` is given
-    const ref = flags.get("--ref") ?? (resumeFrom !== undefined ? readRunFile(resumeFrom).ref : latestTag(repo));
+    // the duplicates of another build must not be read as this one's
+    if (existsSync(stateDir) && readdirSync(stateDir).length > 0) throw new BuildRefused(`${stateDir} に前の回の答えが残っている。空のフォルダか、無いフォルダを --state で渡す`);
     const r = await buildOutline({
       repo,
-      ref,
+      ref: flags.get("--ref") ?? latestTag(repo),
+      since: flags.get("--since"),
       runner,
-      parallel,
-      passes,
       model: flags.get("--model"),
       stateDir,
-      resumeFrom,
-      units: unitFiles.length ? unitFiles : undefined,
       out: outPath,
       usage: flags.get("--usage"),
       result: flags.get("--result"),
       attach: switches.has("--attach"),
       dups: switches.has("--dups"),
-      run,
+      ask,
       log: (line) => io.err(line),
     });
-    if (!r.ok) {
-      for (const f of r.failed) io.err(`outline: failed ${f}`);
-      for (const m of r.missing) io.err(`outline: missing ${m.scope}: ${m.kind} ${m.name} (${m.where}) is covered by no unit of its scope that has a result`);
-      if (r.failed.length) io.err(`outline: ${r.failed.length} unit${r.failed.length === 1 ? "" : "s"} failed; no page written`);
-      if (r.missing.length) io.err(`outline: ${r.missing.length} entr${r.missing.length === 1 ? "y" : "ies"} not covered; no page written`);
-      return 1;
-    }
-    if (r.partial) io.out(`outline: units only ${r.units}; no page written`);
-    else {
-      io.out(`outline: wrote ${outPath}${r.tag ? `, attached to ${r.tag}` : ""}`);
-      if (r.dups) io.out(`outline: duplicates judged ${r.dups.judged}, failed ${r.dups.failed}`);
-      io.out(`groups ${r.groups}`);
-    }
-    io.out(`units new ${r.units - r.resumed}, resumed ${r.resumed}`);
+    io.out(`outline: wrote ${outPath}${switches.has("--attach") ? `, attached to ${r.tag}` : ""}`);
+    io.out(`outline: files ${r.files}, outputs ${r.outputs}, unknown ${r.unknown}, changes ${r.changes}, features ${r.features}, not sorted ${r.unsorted}`);
+    if (r.dups) io.out(`outline: duplicates judged ${r.dups.judged}, failed ${r.dups.failed}`);
     return 0;
   } catch (e) {
-    if (e instanceof BuildRefused) {
-      io.err(`outline build: ${e.message}`);
-      return 2;
-    }
     io.err(`outline build: ${(e as Error).message}`);
-    return 1;
+    return e instanceof BuildRefused ? 2 : 1;
   }
 }

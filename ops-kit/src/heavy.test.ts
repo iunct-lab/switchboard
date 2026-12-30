@@ -560,3 +560,119 @@ test("heavy: a process that is not the holder's descendant still waits", async (
     }
   });
 });
+
+// a job that runs until the test ends it: what has started, and when, is then not a matter of timing
+const gated = (home: string, o: Parameters<typeof withHeavySlot>[2] = {}) => {
+  let end!: () => void;
+  const until_ = new Promise<void>((r) => (end = r));
+  const state = { started: false };
+  const done = withHeavySlot(
+    "gated",
+    () => {
+      state.started = true;
+      return until_;
+    },
+    { home, mem: () => undefined, pollMs: 10, log: () => {}, ...o },
+  );
+  return { state, end, done };
+};
+
+test("heavy: a raised max starts the waiting job without waiting for the running one to end", async () => {
+  await scratch(async (home) => {
+    configure(home, { max: 1 });
+    const a = gated(home);
+    await until("a runs", () => a.state.started);
+    const b = gated(home);
+    try {
+      await until("b is listed as waiting", () => readHeavyState(home).waiting.length === 1);
+      configure(home, { max: 2 });
+      await until("b starts while a runs", () => b.state.started);
+      expect(readHeavyState(home).running).toHaveLength(2);
+    } finally {
+      a.end();
+      b.end();
+      await Promise.all([a.done, b.done]);
+    }
+  });
+});
+
+test("heavy: a lowered max stops no running job, and starts none until the count is below it", async () => {
+  await scratch(async (home) => {
+    configure(home, { max: 2 });
+    const a = gated(home);
+    await until("a runs", () => a.state.started);
+    const b = gated(home);
+    await until("b runs", () => b.state.started);
+    const c = gated(home);
+    try {
+      await until("c waits", () => readHeavyState(home).waiting.length === 1);
+      configure(home, { max: 1 });
+      await Bun.sleep(60);
+      a.end();
+      await a.done;
+      await Bun.sleep(60);
+      expect(c.state.started).toBe(false); // b still holds the one slot there is now
+      expect(readHeavyState(home).running).toHaveLength(1); // b was not stopped
+      b.end();
+      await b.done;
+      await until("c starts", () => c.state.started);
+    } finally {
+      a.end();
+      b.end();
+      c.end();
+      await Promise.all([a.done, b.done, c.done]);
+    }
+  });
+});
+
+test("heavy: a lowered floor starts the job that waits for memory", async () => {
+  await scratch(async (home) => {
+    configure(home, { minFreeMb: 1536 });
+    const a = gated(home, { mem: () => 1000 });
+    try {
+      await until("a waits for memory", () => readHeavyState(home).waiting.some((w) => w.reason === "memory"));
+      configure(home, { minFreeMb: 500 });
+      await until("a starts", () => a.state.started);
+    } finally {
+      configure(home, { minFreeMb: 0 });
+      a.end();
+      await a.done;
+    }
+  });
+});
+
+test.each([
+  ["is no JSON any more", (path: string) => writeFileSync(path, "{ max: 2")],
+  ["cannot be opened any more", (path: string) => (rmSync(path), mkdirSync(path))],
+])("heavy: a config that %s while a job waits keeps the last limits, and the job takes a slot as before", async (_, spoil) => {
+  await scratch(async (home) => {
+    configure(home, { minFreeMb: 3000 });
+    let free = 2000; // above the default floor, below the written one: the defaults would start it
+    const lines: string[] = [];
+    const a = gated(home, { mem: () => free, log: (l) => lines.push(l) });
+    try {
+      await until("a waits for memory", () => lines.length > 0);
+      spoil(heavyConfigPath(home));
+      await Bun.sleep(80);
+      expect(a.state.started).toBe(false);
+      free = 4000;
+      await until("a starts", () => a.state.started);
+      expect(readdirSync(heavyStateDir(home)).filter((f) => f.startsWith("slot-"))).toEqual(["slot-0.json"]);
+      expect(lines.filter((l) => l.includes("枠を取らずに"))).toEqual([]);
+    } finally {
+      free = 100_000;
+      a.end();
+      await a.done;
+    }
+  });
+});
+
+test("heavy: a config that cannot be opened from the start gives the defaults: the job runs, and the slots are readable", async () => {
+  await scratch(async (home) => {
+    mkdirSync(heavyConfigPath(home), { recursive: true }); // there, but reading it fails (EISDIR)
+    expect(readHeavyState(home).config).toEqual({ max: 1, minFreeMb: 1536 });
+    let ran = false;
+    await withHeavySlot("job", async () => void (ran = true), { home, mem: () => 2000, pollMs: 10, log: () => {} });
+    expect(ran).toBe(true);
+  });
+});

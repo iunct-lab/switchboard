@@ -1,212 +1,84 @@
 /**
- * The duplicates of one build (`outline build --dups`). From the counts of the scopes: one runner call groups the outputs that
- * give the same fact and the settings that decide the same thing (`outline/prompts/dup-group.md`), and each group is judged by a
- * call that reads its code (`dup-output.md`, `dup-setting.md`). The result goes to `<state>/dups/latest.json`; the page does not
- * carry it.
- *
- * Every build groups and judges again: no grouping or judgement of an earlier build is read.
+ * The duplicates of one build (`outline build --dups`). From the wording of the screens (with the code that makes what each one
+ * shows) and the settings, one runner call names the groups that may disagree (`outline/prompts/dup-group.md`), and each group is
+ * judged by a call that reads its code (`dup-output.md`, `dup-setting.md`). The result goes to `<state>/dups/latest.json`, the file
+ * `outline file-dups` reads; the page does not carry it. A repository whose details name no screen and no setting has none.
  *
  * Nothing here stops the build: a grouping or a judgement that fails is named in `failed`; the next build asks again.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { type DupResult, parseVerdict } from "./outline-dups.ts";
-import type { UnitRun } from "./outline-facts.ts";
-import { jsonObjectOf, type OutlineCount, pool, PROMPT_DIR } from "./outline.ts";
+import type { Head, Setting, Summary } from "./outline-summary.ts";
+import { type Ask, askChecked, pool, promptOf } from "./outline.ts";
 
-const uniq = <T>(xs: T[]): T[] => [...new Set(xs)];
+/** How many groups are judged: each one is a call that reads code, which is most of what a build costs. */
+const LIMIT = 8;
+/** How many groups are judged at a time. */
+const PARALLEL = 4;
 
-type Output = OutlineCount["outputs"][number];
-type Setting = OutlineCount["settings"][number];
 type Failure = { key: string; reason: string };
-type Log = (line: string) => void;
-
-const Pairs = z.object({
-  outputs: z.array(z.object({ topic: z.string(), relation: z.enum(["same-fact", "list-detail", "record-copy"]), ids: z.array(z.string()) })),
-  settings: z.array(z.object({ topic: z.string(), keys: z.array(z.string()) })),
-});
-export type DupPairs = z.infer<typeof Pairs>;
-const Grouping = z.object({ outputGroups: Pairs.shape.outputs, settingGroups: Pairs.shape.settings });
-
-const fileOf = (where: string): string => where.replace(/:\d+$/, "");
-const outputFiles = (o: Output): string[] => [...(o.part ? [o.part] : []), ...(o.where ? [fileOf(o.where)] : []), ...o.members.map((m) => m.file)];
-const settingFiles = (s: Setting): string[] => (s.where ? [fileOf(s.where)] : []);
+type Group = { kind: "output" | "setting"; topic: string; members: { id: string; body: unknown }[] };
 
 /**
- * The outputs and settings of the counts by their ids, the one name a member has everywhere (the grouping, the key of its
- * judgement, `latest.json`, the filed request). A screen section and a setting have one file they come from, and another file of
- * the scope can have the same name, so the file is always in the id: `<scope>:<name, or key> (<file>)`. An output of writes may
- * have many files, and its name is the only one in its scope (`groupRows` checks it): `<scope>:<name>`.
+ * The name of a member in `latest.json` and in the filed request. It is made from the source (the file and the wording, or the
+ * key), not from a runner's words, so the same group has the same name in the next build.
  */
-function membersOf(counts: OutlineCount[]): { outputs: Map<string, Output[]>; settings: Map<string, Setting[]> } {
-  const outputs = new Map<string, Output[]>();
-  const settings = new Map<string, Setting[]>();
-  const add = <T>(map: Map<string, T[]>, id: string, file: string | undefined, x: T) => {
-    const own = file ? `${id} (${file})` : id;
-    map.set(own, [...(map.get(own) ?? []), x]);
-  };
-  for (const c of counts) {
-    for (const o of c.outputs) add(outputs, `${c.scope}:${o.name}`, o.part ?? (o.where && fileOf(o.where)), o);
-    for (const s of c.settings) add(settings, `${c.scope}:${s.key ?? s.name}`, s.where && fileOf(s.where), s);
-  }
-  return { outputs, settings };
+export const headName = (h: Head): string => `${h.file}「${h.text}」`;
+export const settingName = (s: Setting): string => `${s.key} (${s.file})`;
+
+const GroupAnswer = z.array(z.object({ topic: z.string().min(1), ids: z.array(z.string()) }));
+const Answer = z.object({ outputGroups: GroupAnswer, settingGroups: GroupAnswer });
+
+/** The groups worth a judgement, the most doubtful first; an id that is not in the list is an answer that does not hold. */
+async function groupsOf(summary: Summary, ask: Ask): Promise<Group[]> {
+  const heads = new Map([...summary.info.flatMap((i) => i.heads), ...summary.loose].map((h) => [h.id, h]));
+  const settings = new Map([...[...summary.settings.values()].flat(), ...summary.otherSettings].map((s) => [s.id, s]));
+  if (heads.size < 2 && settings.size < 2) return [];
+  const line = (h: Head) => `${h.id} ${headName(h)}${h.by.length ? ` ← ${h.by.map((b) => `${b.name} (${b.file})`).join("、")}` : ""}${h.own.length ? ` / ${h.own.join(" / ")}` : ""}`;
+  const prompt = promptOf("dup-group", {
+    LIMIT: String(LIMIT),
+    INFO: [...summary.info.map((i) => `## ${i.name} — ${i.what}\n${i.heads.map(line).join("\n")}`), ...(summary.loose.length ? [`## そのほか\n${summary.loose.map(line).join("\n")}`] : [])].join("\n\n"),
+    SETTINGS: [...settings.values()].map((s) => `${s.id} ${settingName(s)}${s.doc ? ` — ${s.doc}` : ""}`).join("\n"),
+  });
+  const groups = await askChecked(ask, prompt, (json) => {
+    const a = Answer.parse(json);
+    const read = <T>(kind: Group["kind"], groups: z.infer<typeof GroupAnswer>, from: Map<string, T>, member: (x: T) => Group["members"][number]): Group[] =>
+      groups.map((g) => {
+        const unknown = g.ids.filter((id) => !from.has(id));
+        if (unknown.length) throw new Error(`一覧に無い id: ${unknown.join(", ")}`);
+        return { kind, topic: g.topic, members: [...new Set(g.ids)].map((id) => member(from.get(id)!)) };
+      });
+    return [
+      ...read("output", a.outputGroups, heads, (h) => ({ id: headName(h), body: { id: headName(h), where: `${h.file}:${h.line}`, by: h.by.map((b) => `${b.file}:${b.line} ${b.name}`), own: h.own } })),
+      ...read("setting", a.settingGroups, settings, (s) => ({ id: settingName(s), body: { key: settingName(s), what: s.doc, where: `${s.file}:${s.line}` } })),
+    ];
+  });
+  return groups.filter((g) => g.members.length > 1).slice(0, LIMIT);
 }
 
-/** The list put into the grouping instructions. It has no line numbers, so a line that only moved does not ask again. */
-function listOf({ outputs, settings }: ReturnType<typeof membersOf>): string {
-  return JSON.stringify(
-    {
-      outputs: [...outputs].map(([id, os]) => ({
-        id,
-        place: os[0]!.place,
-        name: os[0]!.name,
-        what: uniq(os.map((o) => o.what)).join("；"),
-        from: uniq(os.flatMap((o) => [...o.data, ...outputFiles(o)])),
-      })),
-      settings: [...settings].map(([key, ss]) => ({
-        key,
-        name: ss[0]!.name,
-        what: uniq(ss.map((s) => s.what)).join("；"),
-        where: uniq(ss.flatMap(settingFiles)),
-      })),
-    },
-    null,
-    1,
-  );
-}
-
-/**
- * The groups of the outputs and the settings. A group with an id that is not in the list is a failure; a grouping with such a
- * group is not used (its other groups are used in this run). A group of one member is no duplicate and is left out.
- */
-export async function groupPairs(counts: OutlineCount[], run: UnitRun): Promise<DupPairs & { failed: Failure[] }> {
-  const members = membersOf(counts);
-  if (members.outputs.size < 2 && members.settings.size < 2) return { outputs: [], settings: [], failed: [] };
-  const list = listOf(members);
-  let answer: z.infer<typeof Grouping>;
+/** Groups, judges and writes `<state>/dups/latest.json`. It does not throw: what goes wrong is in `failed`. */
+export async function judgeDups(o: { summary: Summary; ask: Ask; stateDir: string; ref: string; sha: string; at: string; log: (line: string) => void }): Promise<{ judged: number; failed: number }> {
+  const failed: Failure[] = [];
+  const results: DupResult[] = [];
   try {
-    const prompt = readFileSync(join(PROMPT_DIR, "dup-group.md"), "utf8").replace("{LIST}", () => list);
-    answer = Grouping.parse(jsonObjectOf(await run(prompt)));
-  } catch (e) {
-    return { outputs: [], settings: [], failed: [{ key: "group", reason: (e as Error).message.slice(0, 300) }] };
-  }
-  const failed: Failure[] = [];
-  const known = (topic: string, ids: string[], map: Map<string, unknown>): boolean => {
-    const unknown = ids.filter((id) => !map.has(id));
-    if (unknown.length) failed.push({ key: `group:${topic}`, reason: `一覧に無い id: ${unknown.join(", ")}` });
-    return !unknown.length && ids.length > 1;
-  };
-  const pairs: DupPairs = {
-    outputs: answer.outputGroups.map((g) => ({ ...g, ids: uniq(g.ids) })).filter((g) => known(g.topic, g.ids, members.outputs)),
-    settings: answer.settingGroups.map((g) => ({ ...g, keys: uniq(g.keys) })).filter((g) => known(g.topic, g.keys, members.settings)),
-  };
-  return { ...pairs, failed };
-}
-
-/**
- * The judgement of a group that only shows or keeps one fact in several places (`list-detail`, `record-copy`), made without a
- * runner. Its evidence is the line of each member (`where`, a writing line, or a line of the part that draws it).
- */
-function ownVerdict(relation: "list-detail" | "record-copy", ids: string[], outputs: Map<string, Output[]>): unknown {
-  const lines = ids.flatMap((id) =>
-    outputs.get(id)!.flatMap((o) => [
-      ...(o.where ? [o.where] : []),
-      ...o.members.map((m) => `${m.file}:${m.line}`),
-      ...(o.part ? [...o.notices, ...o.untitled].map((n) => `${o.part}:${n.line}`) : []),
-    ]),
-  );
-  return {
-    verdict: relation === "list-detail" ? "same-source-different-view" : "record-copy",
-    sources: ids.map((id) => ({ id, builtBy: [] })),
-    differences: [],
-    // a line whose file name has a space is not a `path:line`
-    evidence: uniq(lines).filter((l) => /^\S+:[1-9]\d*$/.test(l)),
-  };
-}
-
-export type VerifyOptions = {
-  pairs: DupPairs;
-  counts: OutlineCount[];
-  stateDir: string;
-  run: UnitRun;
-  parallel: number;
-  log?: Log;
-};
-
-type Job = { kind: "output" | "setting"; topic: string; ids: string[]; relation?: "list-detail" | "record-copy"; body: unknown };
-
-/** Judges every group: a runner is asked about each group, except a group that only shows one fact in several places (judged by its evidence); a judgement that fails is named in `failed`. */
-export async function verifyPairs(o: VerifyOptions): Promise<{ results: DupResult[]; failed: Failure[] }> {
-  const { outputs, settings } = membersOf(o.counts);
-  const jobs: Job[] = [
-    ...o.pairs.outputs.map((p): Job => ({
-      kind: "output",
-      topic: p.topic,
-      ids: p.ids,
-      relation: p.relation === "same-fact" ? undefined : p.relation,
-      body: {
-        topic: p.topic,
-        members: p.ids.flatMap((id) =>
-          outputs.get(id)!.map(({ place, name, what, shownWhen, where, part, data, members }) => ({ id, place, name, what, shownWhen, where, part, data, members })),
-        ),
-      },
-    })),
-    ...o.pairs.settings.map((p): Job => ({
-      kind: "setting",
-      topic: p.topic,
-      ids: p.keys,
-      body: { topic: p.topic, settings: p.keys.flatMap((key) => settings.get(key)!.map((s) => ({ key, setting: s.key, name: s.name, what: s.what, where: s.where }))) },
-    })),
-  ];
-  const results: (DupResult | undefined)[] = jobs.map(() => undefined);
-  const failed: Failure[] = [];
-  let done = 0;
-  await pool(
-    jobs.map((job, i) => ({ job, i })),
-    o.parallel,
-    async ({ job, i }) => {
-      const key = job.ids.join("・");
-      let how = "machine";
+    const groups = await groupsOf(o.summary, o.ask);
+    const judged: (DupResult | undefined)[] = groups.map(() => undefined);
+    await pool([...groups.entries()], PARALLEL, async ([i, g]) => {
+      const members = g.members.map((m) => m.id);
       try {
-        let text: string;
-        if (job.relation) text = JSON.stringify(ownVerdict(job.relation, job.ids, outputs));
-        else {
-          how = "new";
-          text = await o.run(
-            readFileSync(join(PROMPT_DIR, `dup-${job.kind}.md`), "utf8")
-              .replace("{TOPIC}", () => job.topic)
-              .replace("{GROUP}", () => JSON.stringify(job.body, null, 1)),
-          );
-        }
-        const read = parseVerdict(job.kind, text);
+        const read = parseVerdict(g.kind, await o.ask(promptOf(`dup-${g.kind}`, { TOPIC: g.topic, GROUP: JSON.stringify(g.members.map((m) => m.body), null, 1) }), { code: true }));
         if (!read.ok) throw new Error(read.reason);
-        results[i] = { topic: job.topic, members: job.ids, kind: job.kind, verdict: read.verdict } as DupResult;
+        judged[i] = { topic: g.topic, members, kind: g.kind, verdict: read.verdict } as DupResult;
       } catch (e) {
-        how = "failed";
-        failed.push({ key, reason: `${job.topic}: ${(e as Error).message}`.slice(0, 300) });
+        failed.push({ key: members.join("・"), reason: `${g.topic}: ${(e as Error).message}`.slice(0, 300) });
       }
-      o.log?.(`dups [${++done}/${jobs.length}] ${how} ${job.topic}`);
-    },
-  );
-  return { results: results.filter((r) => r !== undefined), failed };
-}
-
-/**
- * Groups, judges and writes `<state>/dups/latest.json` (the file `outline file-dups` reads). It does not throw: what goes wrong
- * is in `failed`.
- */
-export async function judgeDups(o: Omit<VerifyOptions, "pairs"> & { ref: string; sha: string; at: string }): Promise<{ judged: number; failed: number }> {
-  let results: DupResult[] = [];
-  const failed: Failure[] = [];
-  try {
-    const pairs = await groupPairs(o.counts, o.run);
-    failed.push(...pairs.failed);
-    const verified = await verifyPairs({ ...o, pairs });
-    results = verified.results;
-    failed.push(...verified.failed);
+      o.log(`dups: ${judged[i] ? "judged" : "failed"} ${g.topic}`);
+    });
+    results.push(...judged.filter((r) => r !== undefined));
   } catch (e) {
-    failed.push({ key: "dups", reason: (e as Error).message.slice(0, 300) });
+    failed.push({ key: "group", reason: (e as Error).message.slice(0, 300) });
   }
   try {
     mkdirSync(join(o.stateDir, "dups"), { recursive: true });
@@ -214,6 +86,6 @@ export async function judgeDups(o: Omit<VerifyOptions, "pairs"> & { ref: string;
   } catch (e) {
     failed.push({ key: "latest.json", reason: (e as Error).message });
   }
-  for (const f of failed) o.log?.(`dups failed ${f.key}: ${f.reason}`);
+  for (const f of failed) o.log(`dups failed ${f.key}: ${f.reason}`);
   return { judged: results.length, failed: failed.length };
 }

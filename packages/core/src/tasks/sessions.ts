@@ -253,7 +253,16 @@ export abstract class TaskSessions extends TaskEvents {
       console.error("the conductor's state could not be read:", e);
       situation = "【今の状況】読めませんでした。件数や問いは分からないものとして答えてください。";
     }
-    return conductorPreamble(situation, resumed ? null : handoverOf(this.db.listEvents(task.id).map((e) => e.ev), this.conductor.settings().recentExchanges));
+    if (resumed) return conductorPreamble(situation, null);
+    const handover = handoverOf(this.db.listEvents(task.id).map((e) => e.ev), this.conductor.settings().recentExchanges);
+    // where a new session takes over, for the screen: once, however often its start is tried, so the one before is
+    // forgotten with it and a turn that ends before it has a session does not lead back there
+    if (this.db.conductorSessionStarted(task.id))
+      this.db.sqlite.transaction(() => {
+        this.record(task.id, { t: "conduct.cut", by: "app", exchanges: handover.exchanges.length });
+        this.db.dropConductorSession(task.id);
+      })();
+    return conductorPreamble(situation, handover);
   }
 
   /* ---------- internals ---------- */

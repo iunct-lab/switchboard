@@ -40,7 +40,7 @@ describe("SETTINGS_GROUPS", () => {
 
   test("the seven groups, named after what their cards are about, in the order of the table of contents", () => {
     expect(SETTINGS_GROUPS.map((g) => g.title.ja)).toEqual(["ログイン", "ランナー", "自動で進める", "判定と提案", "モデルと費用", "Workspace と GitHub", "このアプリ"]);
-    expect(settingsGroup("settings-auto").sections).toEqual(["Switchboard 自体の開発", "バックログを進める", "使用量と自動再開", "回答の方針", "新しい予定の既定", "定型の指示"]);
+    expect(settingsGroup("settings-auto").sections).toEqual(["Switchboard 自体の開発", "バックログを進める", "重い処理の枠", "使用量と自動再開", "回答の方針", "新しい予定の既定", "定型の指示"]);
     expect(settingsGroup("settings-workspace").sections).toEqual(["Workspace", "スキル", "GitHub 同期", "Workspace MCP", "Knowledge"]);
     expect(settingsGroup("settings-app").sections).toEqual(["言語", "端末通知", "動いている版", "会話の本文を手元に置く日数", "海外から使う", "外への送信", "Terminal の履歴（Claude Code）"]);
     // the table of contents draws the same list

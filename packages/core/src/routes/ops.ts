@@ -1,5 +1,7 @@
 import { homedir } from "node:os";
+import { type HeavyLimits, HeavyLimitsPatch } from "@switchboard/protocol";
 import { z } from "zod";
+import { HEAVY_DEFAULTS, type HeavyConfig, heavyConfig, writeHeavyLimits } from "../../../../ops-kit/src/heavy.ts";
 import { githubCallsSummary } from "../github-calls.ts";
 import { opsLatency } from "../ops-latency.ts";
 import { opsLoad, readCgroup } from "../ops-load.ts";
@@ -21,8 +23,18 @@ const GithubCallPost = z.object({
   trigger: z.null(), taskId: z.string().max(100).nullable(),
 });
 
+const heavyLimits = ({ max, minFreeMb }: HeavyConfig): HeavyLimits => ({ max, minFreeMb, defaults: { max: HEAVY_DEFAULTS.max, minFreeMb: HEAVY_DEFAULTS.minFreeMb } });
+
 /** The routes under /api/ops. */
-export function opsRoutes(sc: Pick<ServerContext, "json" | "db" | "bad" | "tasks" | "cfg" | "githubCalls">): Routes {
+export function opsRoutes(sc: Pick<ServerContext, "json" | "db" | "bad" | "tasks" | "cfg" | "githubCalls" | "strong" | "logOp">): Routes {
+  // a `heavy.json` that does not read is said, with its path, not replaced by the defaults
+  const heavy = (read: () => HeavyConfig) => {
+    try {
+      return sc.json(heavyLimits(read()));
+    } catch (e) {
+      return sc.bad((e as Error).message, 500);
+    }
+  };
   return {
     "/api/ops/latency": (req) => sc.json(opsLatency(sc.db, clampDays(new URL(req.url).searchParams.get("days")))),
     "/api/ops/github-calls": {
@@ -52,6 +64,19 @@ export function opsRoutes(sc: Pick<ServerContext, "json" | "db" | "bad" | "tasks
       const days = raw === null ? 7 : /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
       if (!Number.isInteger(days) || days < 1 || days > 90) return sc.bad("days must be an integer 1..90");
       return sc.json(opsLoad(sc.db, days, { taskId: sp.get("task") ?? undefined, available: readCgroup() !== null }));
+    },
+    // the heavy-process slots' limits of this machine; the file is the one source, the database keeps no copy
+    "/api/ops/heavy": {
+      GET: () => heavy(() => heavyConfig(homedir(), "error")),
+      PATCH: sc.strong(async (req, srv) => {
+        const parsed = HeavyLimitsPatch.safeParse(await req.json().catch(() => null));
+        if (!parsed.success) return sc.bad(parsed.error.message);
+        return heavy(() => {
+          const config = writeHeavyLimits(homedir(), parsed.data);
+          sc.logOp(req, srv, "heavy.update", { detail: parsed.data });
+          return config;
+        });
+      }),
     },
     // now, for the resources screen: read when asked; the screen asks every 5 s only while it is shown
     "/api/ops/resources": () => sc.json(opsResources(sc.db, { home: homedir(), queueWait: () => sc.tasks.queueWait() })),

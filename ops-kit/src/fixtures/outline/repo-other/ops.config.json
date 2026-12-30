@@ -1,3 +1,3 @@
 {
-  "outline": { "skeleton": ["cat", "outline-skeleton.json"] }
+  "outline": { "leaveOut": [{ "name": "settings", "pattern": "^ops\\.config\\.json$" }] }
 }

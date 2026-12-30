@@ -89,6 +89,8 @@ import { migration as m0088 } from "./0088-one-usage-limit.ts";
 import { migration as m0089 } from "./0089-workspace-skills.ts";
 import { migration as m0090 } from "./0090-backlog-record-first-id.ts";
 import { migration as m0091 } from "./0091-logged-rows-priced.ts";
+import { migration as m0092 } from "./0092-report-worked-by.ts";
+import { migration as m0093 } from "./0093-conductor-read.ts";
 
 /**
  * Every migration, in the order `migrate` runs them: the order they were written in. A new one is a new file with the next
@@ -104,5 +106,5 @@ export const MIGRATIONS: readonly Migration[] = [
   m0060, m0061, m0062, m0064, m0065, m0066,
   m0067, m0068, m0069, m0070, m0071, m0072, m0073, m0074, m0075, m0076, m0077, m0078, m0079,
   m0080, m0081, m0082, m0083, m0084, m0085,
-  m0086, m0087, m0088, m0089, m0090, m0091,
+  m0086, m0087, m0088, m0089, m0090, m0091, m0092, m0093,
 ];

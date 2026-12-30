@@ -370,6 +370,13 @@ export const settings = msgs({
   slotLabel: { ja: "{name} の{slot}の枠", en: "{name}'s {slot} slots" },
   maxRunnersLabel: { ja: "同時に動かす Task の上限", en: "Limit of Tasks running at once" },
   maxRunnersHint: { ja: "同時に動かす Task の上限。超えた分は「開始前」と出て、空いた順に始まります（ホストのメモリに合わせて）", en: "The limit of Tasks running at once. The rest show as Not started yet and start in the order slots free up (set it to the host's memory)" },
+  // 重い処理の枠 (ops-kit heavy)
+  heavyCard: { ja: "重い処理の枠", en: "Heavy-process slots" },
+  heavyHint: { ja: "ローカル CI・テストなどの重い処理に、このマシン全体で効く値です。待っている処理にもすぐ効き、動いている処理は止めません。", en: "These values apply to heavy jobs such as the local CI and tests, across this whole machine. Waiting jobs follow them at once; running jobs are not stopped." },
+  heavyMax: { ja: "同時に動かす重い処理の上限", en: "Limit of heavy jobs running at once" },
+  heavyMinFree: { ja: "始めるのに要る空きメモリ", en: "Free memory needed to start" },
+  heavyMaxInvalid: { ja: "1 以上の整数で入れてください（{value} は保存しませんでした）", en: "Enter a whole number of 1 or more ({value} was not saved)" },
+  heavyMinFreeInvalid: { ja: "0 以上の数で入れてください（{value} は保存しませんでした）", en: "Enter a number of 0 or more ({value} was not saved)" },
   slotsHint: { ja: "0 = 自動で進めない", en: "0 = do not advance automatically" },
 
   // Terminal の履歴

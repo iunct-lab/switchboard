@@ -2,7 +2,7 @@
  * The report of a PBI that came to its end, put together from its stored records alone (no runner, no summary by a
  * model): which PBIs are due, and what each report says. What the records do not hold is left empty, never guessed.
  */
-import type { AgentEvent, Artifact, BacklogIssueData, BacklogIssuePage } from "@switchboard/protocol";
+import type { AgentEvent, Artifact, BacklogAction, BacklogIssueData, BacklogIssuePage, Job } from "@switchboard/protocol";
 import { confirmationsOf, criteria, pbiFactsOf, postMergeOf } from "./backlog-item.ts";
 import { allTasksClosed, pbiProgress } from "./pbi-progress.ts";
 
@@ -13,6 +13,7 @@ const TEXT = 200;
 const LEFT = 400;
 const ROWS = 20;
 const ARTIFACTS = 5;
+const WORKED_BY = 6;
 
 const clip = (s: string, n: number): string => {
   const chars = [...s.replace(/\s+/g, " ").trim()];
@@ -122,6 +123,26 @@ const sentence = (text: string): string => {
   return clip((at > 0 ? text.slice(0, at) : text).replace(/\s+— 確認: .*$/, ""), TEXT);
 };
 
+/**
+ * The Tasks that worked on a PBI, from the app's records alone: those that asked for the local CI or the merge verdict of
+ * one of its merged pull requests, the newest pull request first, then the newest stage Task of each stage. A Task is in
+ * it once. `stageTasks` are the PBI's, newest first; `jobs` are those of Tasks that are still there.
+ */
+export function workedByOf({ pulls, jobs, stageTasks }: { pulls: number[]; jobs: Array<Pick<Job, "id" | "kind" | "pr" | "taskId">>; stageTasks: Array<{ id: string; action: BacklogAction | null }> }): Report["workedBy"] {
+  const merged = new Set(pulls);
+  const byPull = new Map<string, number>();
+  for (const j of [...jobs].sort((a, b) => b.pr - a.pr || b.id - a.id)) {
+    if ((j.kind === "local-ci" || j.kind === "gate") && merged.has(j.pr) && !byPull.has(j.taskId)) byPull.set(j.taskId, j.pr);
+  }
+  const stages = new Set<BacklogAction>();
+  const staged = stageTasks.flatMap(({ id, action }) => {
+    if (!action || stages.has(action)) return [];
+    stages.add(action);
+    return byPull.has(id) ? [] : [{ taskId: id, pull: null, action }];
+  });
+  return [...[...byPull].map(([taskId, pull]) => ({ taskId, pull, action: null })), ...staged].slice(0, WORKED_BY);
+}
+
 export interface ReportInput {
   workspace: { id: string; name: string };
   id: string;
@@ -132,9 +153,15 @@ export interface ReportInput {
   children: Array<Pick<BacklogIssuePage["children"][number], "title" | "pulls" | "changes">>;
   /** Those of the PBI's stage Tasks that are not removed. */
   artifacts: Array<Pick<Artifact, "id" | "taskId" | "title" | "kind" | "source" | "createdAt">>;
+  /** The jobs of the merged pull requests of `children` and the PBI's stage Tasks, as `workedByOf` takes them. */
+  jobs: Parameters<typeof workedByOf>[0]["jobs"];
+  stageTasks: Parameters<typeof workedByOf>[0]["stageTasks"];
 }
 
-export function reportOf({ workspace, id, issue, state, endedAt, closedTasks, children, artifacts }: ReportInput): Report {
+/** The numbers of a child Task's merged pull requests. */
+export const mergedPulls = (c: Pick<BacklogIssuePage["children"][number], "pulls">): number[] => c.pulls.filter((p) => p.state === "MERGED").map((p) => p.number);
+
+export function reportOf({ workspace, id, issue, state, endedAt, closedTasks, children, artifacts, jobs, stageTasks }: ReportInput): Report {
   const all = criteria(issue.body);
   const confirms = new Set(confirmationsOf(issue.body).map((c) => c.n));
   const after = new Set(postMergeOf(issue.body).map((c) => c.n));
@@ -148,8 +175,9 @@ export function reportOf({ workspace, id, issue, state, endedAt, closedTasks, ch
     state,
     endedAt,
     tasks: closedTasks,
+    workedBy: workedByOf({ pulls: children.flatMap(mergedPulls), jobs, stageTasks }),
     changed: rows(
-      children.map((c) => ({ title: clip(c.title.replace(/^Task:\s*/, ""), TEXT), pulls: c.pulls.filter((p) => p.state === "MERGED").map((p) => p.number), changes: c.changes.filter((x) => x.merged).map((x) => x.number) })),
+      children.map((c) => ({ title: clip(c.title.replace(/^Task:\s*/, ""), TEXT), pulls: mergedPulls(c), changes: c.changes.filter((x) => x.merged).map((x) => x.number) })),
       (rest) => ({ title: `ほか ${rest.length} 件`, pulls: rest.flatMap((r) => r.pulls), changes: rest.flatMap((r) => r.changes) }),
     ),
     checked: {

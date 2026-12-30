@@ -5,10 +5,10 @@
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { choiceFor, type Task } from "@switchboard/protocol";
+import { choiceFor, type ConductorRead, type Task } from "@switchboard/protocol";
 import { withoutAttachments } from "../attachments.ts";
 import { storedIssueReader } from "../backlog-stored.ts";
-import { handoverOf, idsIn, reportsOf, resultsOf, situationOf, type NamedTask } from "../conductor-context.ts";
+import { handoverOf, idsIn, reportsOf, resultsOf, returnsOf, situationOf, type NamedTask } from "../conductor-context.ts";
 import { issueOfTask } from "../interventions.ts";
 import { otherMachineOf } from "../machine.ts";
 import { readOnlyMode } from "../suggest-llm.ts";
@@ -36,6 +36,29 @@ export const takeWords = (sc: Pick<ServerContext, "db">): Heard[] => {
 };
 
 export const conductorTask = (sc: Pick<ServerContext, "db">): Task | null => sc.db.conductorTask();
+
+/** The settings row of how far the person has seen the conversation: one for the person, whatever the screen. */
+const READ_KEY = "conductor.readSeq";
+
+export const conductorRead = (sc: Pick<ServerContext, "db">): ConductorRead => {
+  const t = conductorTask(sc);
+  const readSeq = sc.db.getSetting(READ_KEY, 0);
+  return { taskId: t?.id ?? null, readSeq, unread: t ? sc.db.unreadSince(t.id, readSeq) : 0 };
+};
+
+/**
+ * The person has seen the conversation up to its event `seq`. The position only moves on, and not past the last event: a
+ * late call of an old tab or another device brings nothing back. Nothing of the conversation or its turns changes.
+ */
+export const markConductorRead = (sc: Pick<ServerContext, "db" | "broadcast">, seq: number): ConductorRead => {
+  const t = conductorTask(sc);
+  const to = t ? Math.min(seq, sc.db.nextSeq(t.id) - 1) : 0;
+  if (to <= sc.db.getSetting(READ_KEY, 0)) return conductorRead(sc);
+  sc.db.setSetting(READ_KEY, to);
+  const read = conductorRead(sc);
+  sc.broadcast({ type: "conductor.read", read });
+  return read;
+};
 
 /** Why the conductor can send nothing to `t`; null = it can (at work, or finished). */
 export const noSendReason = (db: ServerContext["db"], t: Task): string | null => {
@@ -78,7 +101,7 @@ const namedTasks = (db: ServerContext["db"], texts: string[]): NamedTask[] => {
   });
 };
 
-/** The state of this moment as a turn of the conductor is given it: the Tasks the ids in the person's words name, the questions as the screen reads them, the workspaces and the Tasks at work. */
+/** The state of this moment as a turn of the conductor is given it: the Tasks the ids in the person's words name, the questions as the screen reads them, the workspaces, the Tasks at work and the results that arrived. */
 export const conductorSituation = (sc: Pick<ServerContext, "db" | "cfg" | "settings" | "storedBacklogNow" | "asksOf">, words: string): string => {
   const own = conductorTask(sc);
   const events = own ? sc.db.listEvents(own.id).map((e) => e.ev) : [];
@@ -91,6 +114,7 @@ export const conductorSituation = (sc: Pick<ServerContext, "db" | "cfg" | "setti
     results: resultsOf(events),
     words,
     reports: reportsOf(events),
+    returns: returnsOf(events),
     named: namedTasks(sc.db, [words, ...said].map(withoutAttachments)),
     passkey: !!sc.cfg.sessionPublicKey,
     maxBytes: sc.settings().conductor.situationBytes,
@@ -122,6 +146,26 @@ export const ensureConductor = (sc: Pick<ServerContext, "db" | "tasks" | "cfg" |
     (t) => sc.db.updateTask(t.id, { budgetUsd: null }),
     { rowOnly: true },
   );
+};
+
+/**
+ * Parts the conversation where the person starts a new topic: the next turn starts a new session, which is handed none
+ * of what was said before. No turn is started and nothing is removed. The caller has checked that the request is the
+ * screen's. Throws why it cannot be parted now.
+ */
+export const cutConductor = async (sc: Pick<ServerContext, "db" | "tasks">): Promise<void> => {
+  const t = conductorTask(sc);
+  if (!t) return;
+  if (IN_FLIGHT.has(t.status) || t.status === "background" || t.queuedAt !== null || t.resumeAt !== null) throw new Error("指揮の返答や待ちが終わってから区切ってください");
+  // nothing said yet, or already parted by the person. A line of the app's with nothing said since is no such cut: the
+  // session it was recorded for did not take the message, and the next one would be handed what was said before it
+  if (!sc.db.lastUserMessage(t.id) || sc.db.conductorCut(t.id) === "person") return;
+  sc.db.sqlite.transaction(() => {
+    sc.tasks.record(t.id, { t: "conduct.cut", by: "person", exchanges: 0 });
+    // forgotten now, not when the next turn starts: a start that fails after taking the message must not leave the old session to go on in
+    sc.db.dropConductorSession(t.id);
+  })();
+  await sc.tasks.releaseAndWait(t.id);
 };
 
 /**
