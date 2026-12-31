@@ -1,6 +1,6 @@
-// test-reads: ops.config.json .github/workflows/ ops-kit/template/ ops-kit/public/.github/workflows/
+// test-reads: ops.config.json .github/workflows/ ops-kit/template-actions/ ops-kit/public/.github/workflows/
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -10,8 +10,7 @@ import { join } from "node:path";
 const root = join(import.meta.dir, "../..");
 const read = (f: string) => Bun.YAML.parse(readFileSync(join(root, f), "utf8")) as { on: unknown; jobs: Record<string, { if?: string }> };
 const conditions = (f: string) => Object.values(read(f).jobs).map((j) => j.if ?? "");
-// A folder that does not exist (the template's, once the new repository's template has no workflows) has no files to check
-const workflows = (dir: string) => (existsSync(join(root, dir)) ? readdirSync(join(root, dir)) : []).map((f) => `${dir}/${f}`);
+const workflows = (dir: string) => readdirSync(join(root, dir)).map((f) => `${dir}/${f}`);
 // A workflow whose only trigger is workflow_dispatch runs by hand, so it has no Actions condition (host.yml)
 const manualOnly = (f: string) => {
   const on = read(f).on;
@@ -36,10 +35,10 @@ const gated = (c: string, accepted: string[]) => {
 test.each([
   [".github/workflows", [`vars.${prefix}_ACTIONS == 'on'`, formatForm(prefix)]],
   // format(): the template's placeholder is replaced as a whole word, so `__PREFIX___ACTIONS` would stay unfilled
-  ["ops-kit/template/.github/workflows", [formatForm("__PREFIX__")]],
+  ["ops-kit/template-actions/.github/workflows", [formatForm("__PREFIX__")]],
 ])("every job under %s has the Actions variable's == 'on' as a conjunct, so it runs only where Actions is on", (dir, accepted) => {
   const files = workflows(dir).filter((f) => !manualOnly(f) && !kitCopy(f));
-  if (dir === ".github/workflows") expect(files.length).toBeGreaterThan(0);
+  expect(files.length).toBeGreaterThan(0);
   for (const f of files) for (const c of conditions(f)) expect({ f, c, gated: gated(c, accepted) }).toEqual({ f, c, gated: true });
 });
 

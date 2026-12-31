@@ -47,6 +47,8 @@ let turns = 0;
 // what each of the conductor's processes was started with, and the end of a reply held open
 const handed: StartOptions[] = [];
 let finish: (() => void) | undefined;
+// what the fake conductor shows when it is asked to
+let showItems: object[] = [];
 const CONCLUSION = "**結論: 目標の線は引けます。** グラフの部品に線を 1 本足すだけで済みます。\n\n- 目標の値は設定に置きます\n- 値が無いときは線を描きません";
 const conductorReply = (message: string): AgentEvent[] => {
   const say = (text: string): AgentEvent => ({ t: "message.delta", role: "assistant", text, messageId: `m${turns}` });
@@ -57,6 +59,7 @@ const conductorReply = (message: string): AgentEvent[] => {
   const op = (body: object) => "```switchboard-conduct\n" + JSON.stringify(body) + "\n```\n";
   const named = /task_[0-9a-z]+(?=「)/.exec(message)?.[0];
   if (named) return [say(`その Task に渡します。\n${op({ op: "send", taskId: named, text: message.trim() })}`)];
+  if (message.includes("問いを出して")) return [say(`問いを出します。\n${op({ op: "show", items: showItems })}`)];
   if (message.includes("見直して")) return [say(`見直しを頼みます。\n${op({ op: "start", workspaceId, issue: aboutPbi, text: "全体像の文書を見直す" })}`)];
   if (message.includes("調べて")) return [say(`調べます。\n${op({ op: "start", workspaceId, text: "費用が二重に数えられていないか調べる" })}`)];
   if (message.includes("進めて")) return [say(`進めます。\n${op({ op: "stage", workspaceId, issue: aboutPbi, do: "advance", text: "PBI を進める" })}`)];
@@ -791,6 +794,86 @@ try {
     await allRead(`(l) ${name} read a turn with nothing to show`);
     assert(ledger() === spent.ledger && starts === spent.starts, `(l) ${name} reading took a turn`);
   }
+
+  // (s) questions past the first ten are put into the conversation: two chosen by the person's words and confirmed by one
+  // press, one with a permission on its own buttons
+  const decide = async (title: string, question: string, choices: string[]) => {
+    const body = ["## 判断待ち", "", `**問い**: ${question}`, "**選択肢**:", ...choices.map((c) => `- ${c}`), "**推奨**: A — あとで戻せる"].join("\n");
+    const { number } = await post<{ number: number }>("/api/backlog", { workspaceId, title, body: "x", labels: ["type:pbi", "needs-decision"] });
+    await post(`/api/backlog/${number}/comment`, { workspaceId, text: body });
+    return until(async () => (await mine()).find((a) => a.issue?.number === number), `(s) the question of ${title}`);
+  };
+  const graph = await decide("PBI: グラフの目標線", "目標の値はどこに置きますか。今の設定の形を変えずに済ませるか、グラフごとに持たせるかで、あとの移行の手間が変わります", ["A: 設定に置く — 影響: グラフ共通の値が 1 つ", "B: グラフごとに持つ — 影響: 表の移行が要る"]);
+  const notify = await decide("PBI: 知らせ方", `知らせはいつ出しますか（${"abcdefgh".repeat(12)}）`, ["A: 朝にまとめる", "B: すぐに出す"]);
+  const permit = await decide("PBI: 公開", "公開の前の確認を通してよいですか", ["A: 通す — 許可: PR #1 をマージしてよい", "B: 待つ"]);
+  const color = await decide("PBI: 色", "線の色はどうしますか", ["A: 青", "B: 赤"]);
+  const three = [graph, notify, permit, color];
+  // ten newer ones: these are past the first ten
+  for (let i = 1; i <= 10; i++) {
+    const t = await create(`後から止まった Task ${i}`, `q${i}`);
+    core.tasks.recordStop(t.id, { id: "q", op: "方式を選ぶ", target: "y", reason: "decision", safety: "unknown", evidence: `後の ${i} 件目: どちらにするか`, state: "waiting", conditions: [], actions: [] }, "runner");
+  }
+  await until(async () => (await mine()).slice(0, 10).every((a) => a.kind === "stop" && a.task?.title?.startsWith("後から")), "(s) ten newer questions");
+  const firstTen = (await mine()).slice(0, 10).map((a) => a.id);
+  assert(three.every((a) => !firstTen.includes(a.id)), `(s) among the first ten ${JSON.stringify(firstTen)}`);
+  showItems = [{ ask: graph.id, choice: "A" }, { ask: notify.id, choice: "B" }, { ask: permit.id }, { ask: color.id }];
+  const stateOf = async (id: string) => (await get<AskList>("/api/asks")).asks.find((a) => a.id === id)?.state;
+  const block = () => evaluate<{ chosen: string[]; confirm: string; own: number; lines: string[]; wide: number; small: number }>(`(() => { const b = document.querySelector('.conductor-log .conduct-asks'); const main = document.querySelector('.main.home');
+    if (!b) return { chosen: [], confirm: '', own: 0, lines: [], wide: 0, small: 0 };
+    const edge = b.getBoundingClientRect().right;
+    return { chosen: [...b.querySelectorAll('.conduct-pick-options button[aria-pressed="true"]')].map((n) => n.textContent), confirm: b.querySelector('.conduct-pick-confirm button')?.textContent ?? '',
+      own: b.querySelectorAll('[data-shown="${permit.id}"] .needs-row button').length, lines: [...b.querySelectorAll('.conduct-pick-done')].map((n) => n.textContent),
+      wide: Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth, ...[...b.querySelectorAll('*')].map((n) => n.getBoundingClientRect()).filter((r) => r.width).map((r) => r.right - edge)),
+      small: [...b.querySelectorAll('button')].filter((n) => n.checkVisibility() && n.getBoundingClientRect().height < 44).length }; })()`);
+  const top = () => evaluate(`document.querySelector('.conductor-log .conduct-asks').scrollIntoView({ block: 'start' })`);
+  const bottom = () => evaluate(`document.querySelector('.conductor-log .conduct-pick-confirm').scrollIntoView({ block: 'center' })`);
+  await size(1280, 900, false);
+  await call("Page.navigate", { url: `${base}/` });
+  await write("問いを出して。目標線は設定に、知らせはすぐで");
+  const drawnShow = await until(async () => { const s = await block(); return s.chosen.length === 2 && s.own >= 2 ? s : null; }, "(s) the cards");
+  assert(drawnShow.confirm === "選んだ 2 件を確定" && drawnShow.chosen[0]!.includes("A: 設定に置く") && drawnShow.chosen[1]!.includes("B: すぐに出す"), `(s) chosen ${JSON.stringify(drawnShow)}`);
+  for (const a of three) assert((await stateOf(a.id)) === "open", "(s) showing answered");
+  for (const [name, width, height, mobile] of [["phone", 390, 844, true], ["pc", 1280, 900, false]] as const) {
+    await size(width, height, mobile);
+    // drawn again at this width
+    await evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+    const fit = await block();
+    assert(fit.wide <= 0.5 && (!mobile || fit.small === 0), `(s) ${name} layout ${JSON.stringify(fit)}`);
+    await top();
+    await shot(`${name}-show`);
+    await bottom();
+    await shot(`${name}-show-confirm`);
+  }
+  // one answered in words that are none of its choices: its own card with the box, out of the press on the others
+  const ownCard = `document.querySelector('.conductor-log [data-shown="${color.id}"]')`;
+  assert(await evaluate(`${ownCard}.querySelector('textarea') === null`), "(s) the box was there already");
+  await click(`[...${ownCard}.querySelectorAll('button')].find((b) => b.textContent === '自分の言葉で答える')`, "(s) own words");
+  await until(() => evaluate(`${ownCard}.querySelector('textarea') !== null`), "(s) the box");
+  // a chosen one is left out by pressing it again, and put back
+  const second = `document.querySelectorAll('.conductor-log [data-shown="${notify.id}"] .conduct-pick-options button')[1]`;
+  await click(second, "(s) leave out");
+  await until(async () => (await block()).confirm === "選んだ 1 件を確定", "(s) one left");
+  await click(second, "(s) put back");
+  await until(async () => (await block()).confirm === "選んだ 2 件を確定", "(s) two again");
+  await click(`document.querySelector('.conductor-log .conduct-pick-confirm button')`, "(s) confirm");
+  await until(async () => (await block()).lines.length === 2, "(s) recorded");
+  const after = await block();
+  assert(after.lines[0]!.includes("A: 設定に置く") && after.lines[1]!.includes("B: すぐに出す") && after.confirm === "" && after.own >= 2, `(s) after ${JSON.stringify(after)}`);
+  for (const a of [graph, notify]) assert((await stateOf(a.id)) !== "open", `(s) not answered ${a.id}`);
+  assert((await stateOf(permit.id)) === "open", "(s) the permission was answered by the press");
+  assert((core.db.sqlite.query("SELECT count(*) AS n FROM task_grants WHERE by = 'owner'").get() as { n: number }).n === 0, "(s) a permission was recorded");
+  for (const [name, width, height, mobile] of [["pc", 1280, 900, false], ["phone", 390, 844, true]] as const) {
+    await size(width, height, mobile);
+    await evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+    assert((await block()).wide <= 0.5, `(s) ${name} layout after`);
+    await top();
+    await shot(`${name}-show-done`);
+  }
+
+  await evaluate(`(() => { const a = ${ownCard}.querySelector('textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(a, '緑にする'); a.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  assert((await stateOf(color.id)) === "open", "(s) answered before it was sent");
+  await click(`${ownCard}.querySelector('.ask-text button')`, "(s) send own words");
+  await until(async () => (await stateOf(color.id)) !== "open", "(s) own words recorded");
 
   // (g) a refusal is said under the box, and the words stay
   Object.assign(adapter, { permissionModes: [{ value: "auto", label: "auto", description: "auto" }] });

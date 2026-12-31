@@ -81,8 +81,24 @@ describe("situationOf", () => {
     // one of the first ten is written once; a longer number, or one put in words for something else, names none
     expect(ids("#1001 は A で、21060 円")).toEqual(first);
     const text = situationOf({ ...input(asks), words: "1060 は A" });
-    expect(text).toContain("今回のメッセージにある番号の問い:\n11. 問い id: ");
+    expect(text).toContain("会話にある番号の問い:\n11. 問い id: ");
     expect(Buffer.byteLength(situationOf({ ...input(asks), words: asks.map((a) => a.pbi!.number).join(" ") }))).toBeLessThanOrEqual(20_000);
+  });
+
+  test("a question a result or an exchange names as #<number> is written out too, after this message's, ten at most", () => {
+    const asks = Array.from({ length: 780 }, (_, i) => question(i));
+    const late = myTurnAsks(asks).slice(10);
+    const at = (i: number) => late[i]!.pbi!.number;
+    const returns = [{ taskId: "task_x", title: "調べ", workspaceId: "ws_1", status: "ok" as const, asks: false, text: `#${at(20)} の問いがあります。${at(30)} 件` }];
+    const text = situationOf({ ...input(asks), words: `${at(40)} は？`, said: [`#${at(50)} にします`], returns });
+    const written = [...text.matchAll(/^\d+\. 問い id: (\S+)/gm)].map((m) => m[1]);
+    // this message's first, the others in the order of the questions
+    expect(written.slice(10)).toEqual([40, 20, 50].map((i) => late[i]!.id.split(" ")[0]!));
+    // a bare number of a result is a count, not an Issue
+    expect(text).not.toContain(late[30]!.id);
+    const many = situationOf({ ...input(asks), said: [late.slice(0, 100).map((a) => `#${a.pbi!.number}`).join(" ")] });
+    expect([...many.matchAll(/^\d+\. 問い id: /gm)]).toHaveLength(20);
+    expect(Buffer.byteLength(many)).toBeLessThanOrEqual(20_000);
   });
 
   test("a size too small for the list is still kept, cut at a character's end", () => {

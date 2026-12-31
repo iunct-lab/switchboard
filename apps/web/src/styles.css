@@ -1418,6 +1418,15 @@ button.watch-sum { border: 0; border-radius: 0; background: none; color: inherit
 .conduct-report .refs a { white-space: nowrap; }
 .conduct-report .report-tasks button { padding: 0; border: 0; background: none; font-size: 12px; color: var(--acc); text-decoration: underline; text-align: left; }
 .conduct-report .look { color: var(--amber); font-weight: 600; }
+/* The questions put into the conversation (ConductorAsks.tsx): a chosen one is filled and marked. */
+.conduct-asks, .conduct-pick, .conduct-pick-options { display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.conduct-asks > .card { margin: 0; }
+.conduct-asks > .card > .needs-row { padding: 0; border-bottom: 0; }
+.conduct-pick-options > button { display: flex; align-items: baseline; gap: 8px; min-width: 0; text-align: left; white-space: normal; }
+.conduct-pick-options > button[aria-pressed="true"] { border-color: var(--acc); background: var(--acc-soft); color: var(--acc-ink); font-weight: 600; }
+.conduct-pick-options > button > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.conduct-pick-options .m { display: block; font-size: 12px; font-weight: 400; color: var(--ink2); }
+.conduct-pick-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 /* The end of a Task the conductor asked for (ConductorReturn.tsx): a long text is cut by height until pressed. */
 .conduct-return { display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .conduct-return-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12.5px; }

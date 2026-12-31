@@ -168,10 +168,26 @@ test("samples: an unmet line with a provisional value is sorted by cause, and on
     "before any Task is cut, read the records and sort the cause into the first of `値か数え方が合っていない`, `狙いは届いている` and `直しが残る` that fits, as that skill defines them",
     "Only `直しが残る` gets the repair Task above. For the other two cut no Task",
     "the options `直す`, `条件を直す` and `効果を認めて閉じる`, the line `**進め方**: 止めて待つ` and the label `needs-decision`",
-    "The value and the way it is counted change only after the answer",
+    "The pass value, the aim of a line, and a way of counting that reads either way change only after the answer",
     "whose answer is not carried out yet is not asked about again",
     "`効果を認めて閉じる` turns the line into one confirmed by the answer (its post-merge mark comes off), ticked with the URL of the answer",
   ]) expect(section).toContain(words);
+});
+
+test("samples: a checked line that counts records is read row by row, and an obvious counting error is corrected without asking", () => {
+  const doc = readFileSync(join(import.meta.dir, "../../..", SAMPLES_DOC), "utf8");
+  const section = sectionOf(doc, "Checking PBIs in one pass").replace(/\s+/g, " ");
+  for (const words of [
+    "read the rows it counts, not only the number, before deciding that the line is met or unmet",
+    "`明らかな誤り` in the `issue-workflow` skill; every line that counts records, provisional or not",
+    "what happened before the period, what the line or the PBI says is not a target, or something other than what the line says",
+    "without changing the pass value or the aim of the line",
+    "Do not ask",
+    "the numbers from before and after the change under both the old and the new counting (four numbers) in the `決定ログ`",
+    "check the corrected line again, and say so in `## 確認の結果` and in the report",
+    "**A correction that is not one to make without asking** (a way of counting that reads either way, so not clearly one of those three errors, or a correction that would change the pass value or the aim of the line; met or not, provisional or not): do not tick the line and cut no Task. Ask with the same `## 判断待ち`",
+  ]) expect(section).toContain(words);
+  expect(section).not.toContain("The value and the way it is counted change only after the answer");
 });
 
 test("samples: a proposal that moves work in time shows the tokens per hour before and after", () => {

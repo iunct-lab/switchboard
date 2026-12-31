@@ -1,6 +1,6 @@
 import type { BacklogEvent, BacklogIssueData, BacklogItem, BacklogPullRequestData } from "@switchboard/protocol";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
-import { ANSWER_HEADING, type Comment, DECISION_HEADING } from "./backlog-comments.ts";
+import { ANSWER_HEADING, type Comment, isQuestion } from "./backlog-comments.ts";
 
 /**
  * The one rule for starting a stage Task by itself (the queue, the schedule, the resume after an answer): the same Issue's
@@ -70,7 +70,7 @@ export function eventsOf(input: EventsInput): BacklogEvent[] {
     let asked = false;
     for (const c of [...commentsOf(n)].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))) {
       const head = c.body.trimStart();
-      if (head.startsWith(DECISION_HEADING)) asked = true;
+      if (isQuestion(head)) asked = true;
       else if (head.startsWith(ANSWER_HEADING) && asked && !isCriterionRecord(head)) {
         asked = false;
         add(`answer:#${n}@${c.createdAt}`, ms(c.createdAt));

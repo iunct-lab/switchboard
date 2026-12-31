@@ -103,7 +103,8 @@ describe("what a patrol is given", () => {
   });
 });
 
-test("a way of telling is no proposal", () => {
+test("a way of telling and a showing of questions are no proposals", () => {
   const notify = { op: "notify", text: "朝だけ", when: { only: "morning" } };
-  expect(parsePatrol(JSON.stringify({ say: "見ました", proposals: [notify, { op: "send", taskId: "task_1", text: "続けて" }] })).proposals).toEqual([{ op: "send", taskId: "task_1", text: "続けて" }]);
+  const show = { op: "show", items: [{ ask: "stop:x" }] };
+  expect(parsePatrol(JSON.stringify({ say: "見ました", proposals: [notify, show, { op: "send", taskId: "task_1", text: "続けて" }] })).proposals).toEqual([{ op: "send", taskId: "task_1", text: "続けて" }]);
 });

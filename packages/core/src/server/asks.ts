@@ -13,7 +13,7 @@ import { readStoredRecords, storedEnds } from "../backlog-stored.ts";
 import type { Db } from "../db.ts";
 import { TURN_DONE } from "../task-status.ts";
 import { ACTION_FOR_STAGE } from "../backlog-item.ts";
-import { answerStoredConfirmation, answerStoredDecision, BacklogEditError, holdStoredDecision } from "../backlog-edit.ts";
+import { answerStoredConfirmation, answerStoredDecision, BacklogEditError, holdStoredDecision, isWithdrawnAsk, QUESTION_WITHDRAWN } from "../backlog-edit.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
 import { heldByQuestion, unconfirmedReason } from "../backlog-pick.ts";
 import { drainNote, promotionNote, tagCiNote, diskNote } from "../promotion.ts";
@@ -439,7 +439,7 @@ export const answerAsk = async (sc: Pick<ServerContext, "deviceAuths" | "current
     // 止める on a wait whose stop another wait's 止める already resolved: what was asked has happened
     const waited = ask || current ? null : waitOfAskId(id);
     if (waited && answer.kind === "choice" && answer.choice === WAIT_STOP_CHOICE && stoppedWait(sc.db.listStopRecords([waited.taskId]), waited.taskId, waited.key)) return stoppedAlready();
-    const why = ask ? "回答済みです" : current ? "問いが新しくなりました" : "問いがもうありません（対象の Issue が閉じたか、別の所で答えられました）";
+    const why = isWithdrawnAsk(sc.db, id) ? QUESTION_WITHDRAWN : ask ? "回答済みです" : current ? "問いが新しくなりました" : "問いがもうありません（対象の Issue が閉じたか、別の所で答えられました）";
     return changed(why, [why], current);
   }
   if (!ask.answers.length) {

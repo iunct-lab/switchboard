@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BacklogEditInput, type BacklogIssueData, type BacklogItem, type BacklogSource } from "@switchboard/protocol";
 import { autoHeldOf } from "./server/start.ts";
-import { PROCEED_CONFIRMED, PROCEED_OVERTURNED, proceedAnswerLine, proceedingAnswer } from "./backlog-comments.ts";
+import { PROCEED_CONFIRMED, PROCEED_OVERTURNED, proceedAnswerLine, proceedingAnswer, ANSWER_HEADING } from "./backlog-comments.ts";
 import { storedEnds } from "./backlog-stored.ts";
 import { answerStoredDecision, BacklogEditError, createStoredIssue, editStoredIssue, commentStoredIssue } from "./backlog-edit.ts";
 import { askWithdrawnPrereqs, mergePrereqs, prereqOf } from "./backlog-waits.ts";
@@ -16,6 +16,7 @@ import { overlapLine, turnWorks } from "./backlog-overlap.ts";
 import { readOthers, storedMaterial } from "../../../scripts/parallel-guard.ts";
 import { Db, type BacklogSnapshotEntry } from "./db.ts";
 import { appAnswered, appWrote } from "./answers-harness.ts";
+import { startSentShrink } from "./backlog-sent.ts";
 
 // The backlog read from what the last import stored: no GitHub involved — readStoredBacklog takes no gh at all.
 
@@ -1171,7 +1172,7 @@ describe("questions the work goes on from with their recommendation", () => {
     // the recommendation is not confirmed yet: the 実装 slot does not take it (`unconfirmed`); the labelled one waits as before
     expect(pickNext(b.items, "implement")).toBeNull();
     expect(b.items.find((i) => i.number === 1)?.unconfirmed).toEqual([1]);
-    expect(b.proceeding).toEqual([{ workspaceId: ws.id, workspaceName: "app", issue: { number: 1, url: "https://github.com/acme/app/issues/1" }, pbi: { number: 1, title: "#1", url: "https://github.com/acme/app/issues/1", open: true }, body: GO, at: "2026-10-05T00:00:00Z", answer: null, closedAt: null, recorded: false }]);
+    expect(b.proceeding).toEqual([{ workspaceId: ws.id, workspaceName: "app", issue: { number: 1, url: "https://github.com/acme/app/issues/1" }, pbi: { number: 1, title: "#1", url: "https://github.com/acme/app/issues/1", open: true }, body: GO, at: "2026-10-05T00:00:00Z", answer: null, withdrawn: null, closedAt: null, recorded: false }]);
   });
 
   test("a Task's question belongs to its parent PBI, closed Tasks too; a PBI closed within the day is listed as closed, one closed earlier is not; the newest question of a labelled Issue is the waiting one", () => {
@@ -1515,5 +1516,87 @@ describe("createdBy and creatorTaskId: the Task that asked for the create, while
     // its turn is over: let go
     db.updateTask(maker, { status: "idle" });
     expect(read(78)).toMatchObject({ creatorTaskId: null });
+  });
+});
+
+describe("withdrawn questions", () => {
+  const GO = "## 判断待ち\n\n**問い**: どちらか\n**推奨**: A — 戻せる\n**進め方**: 推奨で進める — 戻せる変更";
+  const WAIT = "## 判断待ち\n\n**問い**: 公開するか\n**進め方**: 止めて待つ — 公開";
+  const take = (at?: string) => `## 判断待ちの取り下げ\n計画を直したので要らない\n詳しくは決定ログ${at ? ` — 問い ${at}` : ""}`;
+  const NOW = Date.parse("2026-10-06T00:00:00Z");
+  const Q1 = "2026-10-05T00:00:00.100Z";
+  const Q2 = "2026-10-05T00:00:00.700Z"; // the same second as Q1
+  const W = "2026-10-05T01:00:00.000Z";
+  const read = (ws: { id: string; name: string; path: string }, now = NOW) => {
+    mkdirSync(join(dir, "checkout"), { recursive: true });
+    return readStoredBacklog(db, { ...ws, path: join(dir, "checkout") }, { now });
+  };
+  const state = (ws: { id: string; name: string; path: string }) => read(ws).proceeding!.map((q) => [q.at, q.withdrawn?.at ?? null]);
+  const pbi = (...comments: BacklogSnapshotEntry[]) => [issue(1, ["type:pbi"]), item(1, { Status: "Ready" }), ...comments];
+
+  test("a withdrawn question holds nothing, and only the one named is withdrawn — of two asked in one second too", () => {
+    const ws = imported(pbi(comment(1, "q1", GO, Q1), comment(1, "q2", GO, Q2), comment(1, "w1", take(Q1), W)));
+    appWrote(db, SOURCE, "## 判断待ち");
+    expect(state(ws)).toEqual([[Q2, null], [Q1, W]]);
+    expect(read(ws).proceeding!.find((q) => q.at === Q1)).toMatchObject({ answer: null, withdrawn: { at: W, reason: "計画を直したので要らない\n詳しくは決定ログ" } });
+    expect(read(ws).items[0]!.unconfirmed).toEqual([1]);
+    db.applyBacklogEdit(SOURCE, { records: [{ objectKind: "comment", externalId: "local:w2", local: { issue: 1, body: take(Q2), createdAt: W } }], operations: [{ issue: "I_1", targetKind: "comment", target: "local:w2", kind: "comment", payload: { body: take(Q2) } }] });
+    expect(state(ws)).toEqual([[Q2, W], [Q1, W]]);
+    expect(read(ws).items[0]!.unconfirmed).toEqual([]);
+  });
+
+  test("a withdrawn mark that names no question is to the one just before it", () => {
+    const ws = imported(pbi(comment(1, "q1", GO, Q1), comment(1, "q2", GO, Q2), comment(1, "w1", take(), W)));
+    appWrote(db, SOURCE, "## 判断待ち");
+    expect(state(ws)).toEqual([[Q2, W], [Q1, null]]);
+  });
+
+  test("a withdrawn mark the app has no record of writing ends no question and lets no 実装 start", () => {
+    const ws = imported(pbi(comment(1, "q1", GO, Q1), comment(1, "w1", take(Q1), W)));
+    appWrote(db, SOURCE, "## 判断待ち", (id) => id !== "w1");
+    expect(state(ws)).toEqual([[Q1, null]]);
+    expect(read(ws).items[0]).toMatchObject({ unconfirmed: [1], unconfirmedRecorded: [1] });
+  });
+
+  test("a withdrawn question of a labelled Issue is not its decision, and neither is the withdrawal", () => {
+    const ws = imported([
+      issue(2, ["type:pbi", "needs-decision"]), comment(2, "q1", WAIT, Q1), comment(2, "q2", WAIT.replace("公開するか", "次の問い"), Q2), comment(2, "w1", take(Q2), W),
+      issue(3, ["type:pbi", "needs-decision"]), comment(3, "q3", WAIT, Q1), comment(3, "w2", take(Q1), W),
+    ]);
+    appWrote(db, SOURCE, "## 判断待ち");
+    const items = Object.fromEntries(read(ws).items.map((i) => [i.number, i]));
+    expect(items[2]!.decision).toMatchObject({ at: Q1, body: WAIT });
+    expect(items[3]!.decision).toBeNull();
+  });
+
+  test("with the newer question withdrawn, an answer to the older one of a labelled Issue is taken and takes the label off; the withdrawn one takes none", () => {
+    imported([issue(2, ["type:pbi", "needs-decision"]), comment(2, "q1", WAIT, Q1), comment(2, "q2", WAIT, "2026-10-05T00:10:00.000Z"), comment(2, "w1", take("2026-10-05T00:10:00.000Z"), W)]);
+    appWrote(db, SOURCE, "## 判断待ち");
+    const answer = (at: string) => () => answerStoredDecision(db, SOURCE, 2, "A", NOW, { question: { at } });
+    expect(answer("2026-10-05T00:10:00.000Z")).toThrow("この問いは取り下げられました");
+    answer(Q1)();
+    expect(db.listPendingBacklogOperations(SOURCE).map((o) => [o.kind, o.field])).toEqual([["comment", null], ["set", "label:needs-decision"]]);
+  });
+
+  test("of an answer and a withdrawn mark the first one stands, and a withdrawn question leaves the list a day later", () => {
+    const answer = `${ANSWER_HEADING}\n\n${proceedAnswerLine({ at: Q1, recommended: "A" }, { same: true })}`;
+    const ws = imported([
+      ...pbi(comment(1, "q1", GO, Q1), comment(1, "a1", answer, "2026-10-05T00:30:00.000Z"), comment(1, "w1", take(Q1), W)),
+      issue(4, ["type:pbi"]), item(4, { Status: "Ready" }), comment(4, "q4", GO, Q1), comment(4, "w4", take(Q1), "2026-10-05T00:30:00.000Z"), comment(4, "a4", answer, W),
+    ]);
+    appWrote(db, SOURCE, "## 判断待ち");
+    appAnswered(db, SOURCE);
+    const of = (n: number) => read(ws).proceeding!.find((q) => q.issue.number === n)!;
+    expect(of(1)).toMatchObject({ answer: { at: "2026-10-05T00:30:00.000Z" }, withdrawn: null });
+    expect(of(4)).toMatchObject({ answer: null, withdrawn: { at: "2026-10-05T00:30:00.000Z" } });
+    expect(read(ws, NOW + 2 * 86_400_000).proceeding).toEqual([]);
+  });
+
+  test("a withdrawn question stays withdrawn after the sent operations are shrunk", () => {
+    const ws = imported(pbi(comment(1, "q1", GO, Q1), comment(1, "w1", take(Q1), W)));
+    appWrote(db, SOURCE, "## 判断待ち");
+    const stop = startSentShrink(db, {});
+    stop();
+    expect(state(ws)).toEqual([[Q1, W]]);
   });
 });

@@ -48,7 +48,7 @@ export const patrolsOf = (events: Array<{ ev: AgentEvent; ts: number; seq: numbe
 /** How many of the newest patrols the state holds. */
 const PATROLS = 2;
 const proposalLine = (p: ConductPatrol["proposals"][number], ran: boolean, n: number) => {
-  const to = p.op === "send" ? p.taskId : p.op === "answer" ? p.ask : p.op === "notify" ? "知らせ方" : `${p.workspaceId}${"issue" in p && p.issue !== undefined ? ` #${p.issue}` : ""}${p.op === "stage" ? ` ${p.do}` : ""}`;
+  const to = p.op === "show" ? "問い" : p.op === "send" ? p.taskId : p.op === "answer" ? p.ask : p.op === "notify" ? "知らせ方" : `${p.workspaceId}${"issue" in p && p.issue !== undefined ? ` #${p.issue}` : ""}${p.op === "stage" ? ` ${p.do}` : ""}`;
   return `  ${ran ? "案（利用者がボタンで実行済み）" : "案"}: ${p.op} ${clip(to, n)} — ${clip(("text" in p && p.text) || "", n)}`;
 };
 
@@ -116,6 +116,8 @@ export interface SituationInput {
   rules?: NotifyRule[];
   /** The person's message: a question it names by its number is written out though it is not one of the first. */
   words?: string;
+  /** The last exchanges, newest first: a question named there as `#<number>` is written out too, as one a result names. */
+  said?: string[];
   /** The passkey login is on: a confirmation is answered by its button alone. */
   passkey?: boolean;
   /** The Tasks the ids of the person's words name. */
@@ -125,13 +127,18 @@ export interface SituationInput {
 
 /**
  * The state of this moment, at most `maxBytes` of UTF-8: first the Tasks the person's ids name and what the Tasks asked for came back with (newest first), then how many
- * questions wait on the person, the first ten of them (the ids whole, so that an answer can name one) and those `words` names by number, the workspaces, the Tasks at work,
+ * questions wait on the person, the first ten of them (the ids whole, so that an answer can name one) and up to ten more the conversation names by number, the workspaces, the Tasks at work,
  * the PBIs reported last, what the patrols wrote last and the last operations. A question's last reply is left out.
  */
-export function situationOf({ asks, workspaces, tasks, results, returns = [], reports = [], patrols = [], rules = [], words = "", passkey = false, named: byId = [], maxBytes }: SituationInput): string {
+export function situationOf({ asks, workspaces, tasks, results, returns = [], reports = [], patrols = [], rules = [], words = "", said = [], passkey = false, named: byId = [], maxBytes }: SituationInput): string {
   const mine = myTurnAsks(asks);
   const numbers = new Set((words.match(/(?<![\d.])\d+(?![\d.]*\d)/g) ?? []).map(Number));
-  const named = mine.slice(TOP).filter((a) => numbers.has(a.pbi?.number ?? -1) || numbers.has(a.issue?.number ?? -1)).slice(0, TOP);
+  // elsewhere a bare number is a count or a date as often as an Issue: `#` alone names one there
+  const mentioned = new Set([...said, ...returns.slice(-RETURNS).reverse().map((r) => r.text)].flatMap((s) => [...s.matchAll(/#(\d+)/g)].map((m) => Number(m[1]))));
+  const later = mine.slice(TOP);
+  const about = (of: Set<number>) => later.filter((a) => of.has(a.pbi?.number ?? -1) || of.has(a.issue?.number ?? -1));
+  // the ones this message names first
+  const named = [...new Set([...about(numbers), ...about(mentioned)])].slice(0, TOP);
   const nameOf = new Map(workspaces.map((w) => [w.id, w.name]));
   const render = (n: number, returnsLast = false): string => {
     const short = Math.ceil(n / 2);
@@ -155,7 +162,7 @@ export function situationOf({ asks, workspaces, tasks, results, returns = [], re
       ...(returnsLast ? [] : arrived),
       `利用者の番の問い: ${mine.length} 件${mine.length > TOP ? `（下は先頭 ${TOP} 件）` : ""}`,
       ...mine.slice(0, TOP).map(question),
-      ...(named.length ? ["今回のメッセージにある番号の問い:", ...named.map((a, i) => question(a, TOP + i))] : []),
+      ...(named.length ? ["会話にある番号の問い:", ...named.map((a, i) => question(a, TOP + i))] : []),
       `workspace: ${workspaces.length} 件`,
       ...lines(workspaces, WORKSPACES, (w) => `- ${w.id} ${clip(w.name, short)}`),
       ...(rules.length ? ["利用者が決めた知らせ方（消すのは画面のボタン）:", ...rules.map((r) => ruleLine(r, MAX_NOTIFY_TEXT))] : []),

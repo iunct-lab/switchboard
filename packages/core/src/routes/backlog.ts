@@ -17,7 +17,7 @@ import { ON_HOLD_LABEL, requestOf } from "../backlog-item.ts";
 import { checkSeenHeads, grantHeadList } from "../server/ask-grant-heads.ts";
 import { turnTimes } from "../db/issue-work.ts";
 import { closedJudgement } from "../flow-outliers.ts";
-import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
+import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue, isWithdrawnAsk, QUESTION_WITHDRAWN } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
 import { issueRecord, readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, childNumbersOf, changeLinks, shownChangeTasks, childPulls } from "../backlog-stored.ts";
 import { changeDiff } from "../change-diff.ts";
@@ -440,6 +440,8 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
             sc.backlog.send(ws);
             return sc.json({ ok: true }, 202);
           }
+          // the question on screen was taken back: said before what the item asks now, which may be nothing or another question
+          if (parsed.data.at !== undefined && isWithdrawnAsk(sc.db, `decision:${ws.id}#${parsed.data.issue ?? n}@${parsed.data.at}`)) return sc.bad(QUESTION_WITHDRAWN, 409);
           if (item.stage !== "needs-decision") return sc.bad(`#${n} は判断待ちではありません`, 409);
           // a question asked on one of an in-progress PBI's Tasks is answered on that Task, the one on screen only
           const asked = item.decision?.issue ?? n;

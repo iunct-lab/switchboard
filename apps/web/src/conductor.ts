@@ -1,5 +1,5 @@
-import { countsAsUnread, IN_FLIGHT, myTurnAsks, type AgentEvent, type Ask, type ConductOp, type ConductorRead, type EventEnvelope, type Task, type Workspace } from "@switchboard/protocol";
-import { issueOpenLink } from "./asks.ts";
+import { countsAsUnread, IN_FLIGHT, isRecommendedChoice, myTurnAsks, type AgentEvent, type Ask, type AskAnswer, type ConductOp, type ConductorRead, type EventEnvelope, type Task, type Workspace } from "@switchboard/protocol";
+import { answerButtons, carriesGrant, choiceParts, issueOpenLink, needsItems, type NeedsItem } from "./asks.ts";
 import { lang, t } from "./i18n.ts";
 import { home } from "./i18n/home.ts";
 import type { IssueRef } from "./issueLink.ts";
@@ -48,7 +48,9 @@ export function hideConductFences(text: string): string {
 }
 
 type Said = Extract<Item, { kind: "user" | "assistant" | "note" | "end" }>;
-export type ResultRow = { kind: "result"; key: string; at: number; ok: boolean; text: string; workspaceId?: string; taskId?: string; askId?: string };
+export type ResultRow = { kind: "result"; key: string; at: number; ok: boolean; text: string; workspaceId?: string; taskId?: string; askId?: string; shows?: ShownAsk[] };
+/** A question drawn under a result, with the choice the conductor read from the person's words. */
+export type ShownAsk = NonNullable<Extract<AgentEvent, { t: "conduct.result" }>["shows"]>[number];
 /** The end of a Task the conductor started or told (`conduct.return`). `text` is another Task's words: shown, never read. */
 export type ReturnRow = { kind: "return"; key: string; at: number } & Pick<Extract<AgentEvent, { t: "conduct.return" }>, "taskId" | "title" | "workspaceId" | "status" | "asks" | "text" | "cut">;
 export type Report = Extract<AgentEvent, { t: "conduct.report" }>;
@@ -108,10 +110,80 @@ export function countArrived(held: UnreadCount, env: EventEnvelope, conductorId:
 export function conductorRows(events: EventEnvelope[], line?: UnreadLine): ConductorRow[] {
   // over the whole log: a result may stand on the other side of the unread line from its proposal
   const carried = new Set(events.flatMap(({ ev }) => (ev.t === "conduct.result" && ev.ok && ev.proposal ? [`${ev.proposal.seq}:${ev.proposal.index}`] : [])));
-  if (!line) return rowsOf(events, carried);
+  if (!line) return gatherShows(rowsOf(events, carried));
   const below = events.filter((e) => e.seq >= line.from);
   const n = below.filter((e) => e.seq > line.readSeq && countsAsUnread(e.ev)).length;
-  return [...rowsOf(events.filter((e) => e.seq < line.from), carried), { kind: "unread", key: "unread", n }, ...rowsOf(below, carried)];
+  return gatherShows([...rowsOf(events.filter((e) => e.seq < line.from), carried), { kind: "unread", key: "unread", n }, ...rowsOf(below, carried)]);
+}
+
+/**
+ * The questions of results that stand in a row are drawn together under the last of them, so one press confirms them
+ * all; a question named again further down is drawn there alone.
+ */
+function gatherShows(rows: ConductorRow[]): ConductorRow[] {
+  const out = [...rows];
+  const below = new Set<string>();
+  for (let end = out.length - 1; end >= 0; end--) {
+    if (out[end]!.kind !== "result") continue;
+    let start = end;
+    while (start > 0 && out[start - 1]!.kind === "result") start--;
+    const held = new Map<string, ShownAsk>();
+    for (let i = start; i <= end; i++) {
+      const { shows, ...row } = out[i] as ResultRow;
+      for (const s of shows ?? []) if (!below.has(s.askId)) held.set(s.askId, { ...held.get(s.askId), ...s });
+      out[i] = row;
+    }
+    if (held.size) out[end] = { ...(out[end] as ResultRow), shows: [...held.values()] };
+    for (const id of held.keys()) below.add(id);
+    end = start;
+  }
+  return out;
+}
+
+export type PickOption = { choice: string; head: string; sub: string | null; recommended: boolean; answer: AskAnswer };
+
+/**
+ * Words that speak of a merge or of a PR. The daemon reads a permission from a choice's own words, not only from its
+ * ` — 許可: `, so any of them keeps the question on its own card, where the PR and its head are shown: wider than what
+ * is a permission, never narrower.
+ */
+const OF_A_MERGE = /マージ|merge|PR\s*#?\s*\d|変更\s*L\s*\d/i;
+
+/**
+ * The choices of a question that one press may confirm along with others; null = it is answered on its own card. Such a
+ * one permits nothing, is no tool approval, change of settings or merge gate's (the ids as the daemon writes them), and
+ * takes a choice or the confirmation of its recommendation.
+ */
+export function pickOptions(a: Ask): PickOption[] | null {
+  if (a.kind !== "decision" && a.kind !== "check" && a.kind !== "stop") return null;
+  if (a.id.startsWith("gate:") || a.id.startsWith("config:") || carriesGrant(a) || a.answers.includes("questions")) return null;
+  // its own card says what an answer does not take away
+  if (a.blockers.length || a.grantHeads.length || [...a.choices, a.recommendation?.choice ?? ""].some((c) => OF_A_MERGE.test(c))) return null;
+  const kept = a.choices.find((c) => isRecommendedChoice(c, a.recommendation)) ?? a.recommendation?.choice;
+  const options = answerButtons(a).flatMap(({ answer }): PickOption[] => {
+    // of the confirmations only the one of a recommendation is a choice of its own; 確認した of anything else is not
+    const choice = answer.kind === "choice" ? answer.choice : answer.kind === "confirm" && answer.ok && a.proceeding ? kept : undefined;
+    if (choice === undefined) return [];
+    const { head, impact } = choiceParts(choice);
+    return [{ choice, head, sub: impact, recommended: isRecommendedChoice(choice, a.recommendation), answer }];
+  });
+  return options.length ? options : null;
+}
+
+/** A shown question as the screen draws it now. `done`: answered or closed; `later`: open, and not the person's to answer now. */
+export type ShownState =
+  | { state: "pick"; ask: Ask; item: NeedsItem; options: PickOption[]; said: string | null }
+  | { state: "card"; ask: Ask; item: NeedsItem }
+  | { state: "later"; ask: Ask }
+  | { state: "done"; ask: Ask | null };
+
+export function shownState(s: ShownAsk, asks: Ask[]): ShownState {
+  const ask = asks.find((a) => a.id === s.askId);
+  if (!ask || (ask.state !== "open" && ask.state !== "held")) return { state: "done", ask: ask ?? null };
+  const item = needsItems([ask])[0];
+  if (!item) return { state: "later", ask };
+  const options = pickOptions(ask);
+  return options ? { state: "pick", ask, item, options, said: options.some((o) => o.choice === s.choice) ? s.choice! : null } : { state: "card", ask, item };
 }
 
 function rowsOf(events: EventEnvelope[], carried: ReadonlySet<string>): ConductorRow[] {
@@ -148,7 +220,7 @@ function rowsOf(events: EventEnvelope[], carried: ReadonlySet<string>): Conducto
     else if (ev.t === "conduct.cut") results.push({ kind: "cut", key: String(e.seq), at: e.ts, by: ev.by, exchanges: ev.exchanges });
     else if (ev.t === "conduct.patrol") results.push({ kind: "patrol", key: String(e.seq), seq: e.seq, at: e.ts, morning: ev.morning, text: ev.text, proposals: ev.proposals.map((op, i) => ({ op, done: carried.has(`${e.seq}:${i}`) })) });
     else if (ev.t === "conduct.return") results.push({ kind: "return", key: String(e.seq), at: e.ts, taskId: ev.taskId, title: ev.title, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), status: ev.status, asks: ev.asks, text: ev.text, cut: ev.cut });
-    else results.push({ kind: "result", key: String(e.seq), at: e.ts, ok: ev.ok, text: ev.text, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), ...(ev.taskId ? { taskId: ev.taskId } : {}), ...(ev.askId ? { askId: ev.askId } : {}) });
+    else results.push({ kind: "result", key: String(e.seq), at: e.ts, ok: ev.ok, text: ev.text, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), ...(ev.taskId ? { taskId: ev.taskId } : {}), ...(ev.askId ? { askId: ev.askId } : {}), ...(ev.shows ? { shows: ev.shows } : {}) });
     if (!replying(part.at(-1)?.ev)) fold();
   }
   fold();
@@ -196,7 +268,7 @@ export type Places = { workspaces: Array<Pick<Workspace, "id" | "name">>; tasks:
 /** Where a proposal goes, as its card says it. A place the screen does not know is said to be unknown, with its id. */
 export function proposalTarget(op: ConductOp, places: Places): string {
   if (op.op === "answer") return op.ask;
-  if (op.op === "notify") return "";
+  if (op.op === "notify" || op.op === "show") return "";
   if (op.op === "send") return places.tasks.find((x) => x.id === op.taskId)?.title ?? t(home.patrolUnknownTask, { id: op.taskId });
   const name = places.workspaces.find((w) => w.id === op.workspaceId)?.name ?? t(home.patrolUnknownWorkspace, { id: op.workspaceId });
   return "issue" in op && op.issue !== undefined ? `${name} #${op.issue}` : name;
@@ -222,6 +294,8 @@ export function proposalSays(op: ConductOp): { kind: string; label: string; butt
       return { kind: t(home.patrolKindStart), label: t(home.patrolTextStart), button: t(home.patrolRunStart) };
     case "send":
       return { kind: t(home.patrolKindSend), label: t(home.patrolTextSend), button: t(home.patrolRunSend) };
+    // a patrol proposes neither
+    case "show":
     case "answer":
       return { kind: t(home.patrolKindAnswer), label: t(home.patrolTextAnswer), button: null };
     case "notify":
@@ -230,7 +304,7 @@ export function proposalSays(op: ConductOp): { kind: string; label: string; butt
 }
 
 /** The words a proposal carries, whole. */
-export const proposalText = (op: ConductOp): string => ("choice" in op ? op.choice : (op.text ?? ""));
+export const proposalText = (op: ConductOp): string => ("choice" in op ? op.choice : "text" in op ? (op.text ?? "") : "");
 
 /** A proposal's text over this is shown cut: decided by the text alone, so no width shows less than it says. */
 const SHOWN_CHARS = 300;

@@ -37,6 +37,8 @@ export const ProceedingQuestion = z.object({
   body: z.string(),
   at: z.string(),
   answer: z.object({ at: z.string(), body: z.string() }).nullable(),
+  /** Its writer took it back before an answer came (`## 判断待ちの取り下げ` on the app's record). */
+  withdrawn: z.object({ at: z.string(), reason: z.string() }).nullable(),
   closedAt: z.string().nullable(),
   /** The app wrote the question (a `## 判断待ち` on its record), not a comment somebody put on the service. */
   recorded: z.boolean(),

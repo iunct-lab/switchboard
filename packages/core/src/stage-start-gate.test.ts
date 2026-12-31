@@ -352,6 +352,15 @@ describe("eventsOf", () => {
     expect(Object.keys(e).filter((k) => k.startsWith("pr:"))).toEqual(["pr:#300", "pr:#301"]);
   });
 
+  test("a withdrawn mark asks nothing: a ## 回答 after it is no event of a question, and it takes none up", () => {
+    const comments = [
+      { body: "## 判断待ちの取り下げ\n不要", createdAt: "2026-10-09T00:00:00Z" },
+      { body: "## 回答\nA", createdAt: "2026-10-10T00:00:00Z" },
+    ];
+    const events = eventsOf({ item: item({ number: 1 }), issues: new Map(), pulls: [], commentsOf: (n) => (n === 1 ? comments : []), now: Date.parse("2026-10-20T00:00:00Z"), runningSince: null });
+    expect(events).toEqual([]);
+  });
+
   test("the answer to a ## 判断待ち on the item or one of its Tasks counts once per question at the time it was written, a confirmation of the recommendation too; the record of a criterion confirmed and other comments do not", () => {
     const comments: Record<number, Array<{ body: string; createdAt: string }>> = {
       100: [

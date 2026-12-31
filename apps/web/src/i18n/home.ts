@@ -288,6 +288,18 @@ export const home = msgs({
   conductorAborted: { ja: "このターンは中断されました。必要ならもう一度書いてください", en: "This turn was stopped. Write again if needed" },
   conductorFailed: { ja: "このターンは失敗しました。もう一度書いてください {why}", en: "This turn failed. Write again {why}" },
   conductorOpenTask: { ja: "Task を開く", en: "Open the Task" },
+  // ConductorAsks.tsx: the questions put into the conversation
+  pickConfirm: { ja: "選んだ {n} 件を確定", en: "Confirm the {n} chosen" },
+  pickHint: { ja: "押すまで何も記録されません。選んだものをもう一度押すと外れます", en: "Nothing is recorded until you press. Press a chosen one again to leave it out" },
+  pickOwnWords: { ja: "自分の言葉で答える", en: "Answer in my own words" },
+  pickSaid: { ja: "あなたの言葉から", en: "From your words" },
+  pickRecommended: { ja: "推奨", en: "Recommended" },
+  pickWhy: { ja: "推奨の理由: {why}", en: "Why it is recommended: {why}" },
+  pickRecorded: { ja: "回答済み: {title} → {choice}", en: "Answered: {title} → {choice}" },
+  pickDone: { ja: "回答済み: {title}", en: "Answered: {title}" },
+  pickClosed: { ja: "この問いはもう開いていません", en: "This question is no longer open" },
+  pickLater: { ja: "今は答える問いではありません: {title}", en: "Not one to answer now: {title}" },
+  pickStopped: { ja: "記録できなかったので、ここで止めました。残り {n} 件は送っていません", en: "One was not recorded, so it stopped there. {n} not sent" },
   // ConductorReturn.tsx: the card of a Task the conductor asked for, once it is over
   conductorReturnOk: { ja: "調べた結果", en: "Result" },
   conductorReturnAsks: { ja: "調べた結果・あなたの答えを待っています", en: "Result · waiting for your answer" },

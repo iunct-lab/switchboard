@@ -246,7 +246,7 @@ describe("ledger: Claude's running totals", () => {
       { t: "usage", source: "reported", model: "claude-haiku-5-5", inputTokens: 5, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.3, cumulative: true },
       { t: "session.end", status: "ok" },
     ];
-    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(script, { lingers: true })], { port: 0, selfdevChecks: false, gh: NO_GH });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(script)], { port: 0, selfdevChecks: false, gh: NO_GH });
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
       const t = await fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: h, title: "migrated", prompt: "p", runner: "claude" }) }).then(j);

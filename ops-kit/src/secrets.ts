@@ -50,6 +50,12 @@ const RULES: Array<{ kind: string; find: (line: string, before: string, host: Ho
   { kind: "github-token", find: (l) => /(?<![A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})/.test(l) },
   // GitLab's tokens: personal / OAuth / runner / pipeline-trigger / deploy / feed and the like, `gl…-` then the secret
   { kind: "gitlab-token", find: (l) => /(?<![A-Za-z0-9_])(glpat|gloas|glrt|glptt|gldt|glsoat|glcbt|glimt|glagent|glffct|glft|glwt)-[A-Za-z0-9_.-]{20,}/.test(l) },
+  // Anthropic's keys and tokens, `sk-ant-<type><number>-` then the secret. The type is required: without it a sample
+  // value (`…-your-api-key-here`, a run of X) would hit
+  { kind: "anthropic-token", find: (l) => [...l.matchAll(/(?<![A-Za-z0-9_])sk-ant-[a-z]+[0-9]+-([A-Za-z0-9_-]{20,})/g)].some((m) => !placeholder(m[1]!)) },
+  // OpenAI's keys (`sk-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`), told by the `T3BlbkFJ` inside: `sk-` alone cannot
+  // be told from ordinary text or another product's key
+  { kind: "openai-key", find: (l) => /(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}/.test(l) },
   { kind: "private-key", find: (l) => /-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----/.test(l) },
   // 20 and more: a token is that long, and a sentence about "Bearer authentication" or "Bearer tokens" is not one
   { kind: "bearer-token", find: (l) => /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/i.test(l) },

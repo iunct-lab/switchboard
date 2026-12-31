@@ -56,7 +56,9 @@ Nothing a patrol writes is carried out by being written. Its words and proposals
 
 ## Words do not permit a merge
 
-A merge permission, a tool approval, a choice that carries a permission sentence and a change of a workspace's settings are answered by their buttons. A button records what was on the screen when it was pressed: the question, the PR and its head. A sentence such as "go ahead and merge" names none of these exactly. The conductor's reading of it is a model's reading, made in a conversation that also holds text other Tasks wrote. So the conductor points to the button, and the app refuses the fence whatever the model wrote.
+A merge permission, a tool approval, a choice that carries a permission sentence and a change of a workspace's settings are answered by their buttons. A button records what was on the screen when it was pressed: the question, the PR and its head. A sentence such as "go ahead and merge" names none of these exactly. The conductor's reading of it is a model's reading, made in a conversation that also holds text other Tasks wrote. So the app refuses the fence whatever the model wrote, and the button comes to the conversation instead of the person being sent to another screen: a person told to press it elsewhere may not find it.
+
+The conductor asks for a question's card with `show`, and a refused answer brings it too. `show` records no answer and no permission. An answer the person already gave in words is shown as chosen, and stops there: the choice is the model's reading of the words, and the press is what records it, with the passkey where that login is on. One press sends the chosen questions one by one through the same route as any button. A question that permits something is not among them: it is answered on its own card, where what it permits is read.
 
 ## When a new session takes over
 

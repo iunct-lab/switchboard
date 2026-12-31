@@ -5,7 +5,8 @@
  *
  * - screens: every component `apps/web/src/App.tsx` reaches by imports, with its headings, banners and labels (the words are the
  *   i18n dictionaries'). A heading names the nearest functions, or the daemon routes, that make what it shows. A component with no
- *   heading stands for itself.
+ *   heading stands for itself. Each file also gives its components (`parts`, with the lines where one places another) and the words
+ *   of its buttons (`actions`).
  * - timers: `setInterval`, a `setTimeout` that arms itself again, the schedule samples, the workflows' crons, systemd timers.
  * - settings: the keys of the settings models and of `ops.config.json`, and the environment variables the daemon reads.
  *
@@ -26,7 +27,7 @@ const MAKES_WORDS = /Line|Banner|Link|Notice|Heading|Text|Summary|Words|Label$/;
 const STEPS = 4;
 
 type By = { name: string; file: string; line: number };
-type Head = { line: number; text: string; by: By[]; own: string[] };
+type Head = { line: number; text: string; by: By[]; own: string[]; when?: string };
 type LibFn = By & { texts: string[] };
 type Route = { path: string; file: string; line: number };
 
@@ -35,6 +36,62 @@ const uniq = <T>(xs: T[]): T[] => [...new Set(xs)];
 const lineAt = (s: string, i: number) => s.slice(0, i).split("\n").length;
 const sentence = (s: string, n: number) => clip(/^.*?[.。](?=\s|$)/.exec(s)?.[0] ?? s, n);
 const isLower = (name: string) => /^[a-z]/.test(name);
+
+/** A top-level declaration that makes a component: `function Name`, or `const Name =` an arrow, a function, `memo` or `forwardRef`. */
+const COMPONENT = /^(?:export )?(?:default )?(?:(?:async )?function ([A-Z]\w*)|const ([A-Z]\w*)\b[^=]*=\s*(?:(?:React\.)?(?:memo|forwardRef)\b|(?:async )?(?:function\b|\(|\w+ =>)))/;
+const COMMENT_LINE = /^\s*(\/\/|\/?\*|\{\/\*)/;
+
+/** The components of a file, each from its line to the line that closes it at the margin (a declaration of one line ends there). */
+function partsOf(lines: string[]): { name: string; line: number; end: number }[] {
+  return lines.flatMap((l, i) => {
+    const m = COMPONENT.exec(l);
+    if (!m) return [];
+    const closing = /[;}]\s*$/.test(l) ? i : lines.findIndex((x, j) => j > i && /^(?:\}[)\]]*|\));?\s*$/.test(x));
+    return [{ name: m[1] ?? m[2]!, line: i + 1, end: (closing < 0 ? lines.length - 1 : closing) + 1 }];
+  });
+}
+
+/** The index right after the `}` that closes the `{` at `from` (or the `>` that closes the tag, when `from` is its `<`). */
+function closeOf(s: string, from: number): number {
+  const tag = s[from] === "<";
+  let depth = 0;
+  for (let i = from; i < s.length; i++) {
+    const c = s[i]!;
+    if (s.startsWith("/*", i)) i = s.indexOf("*/", i + 2) + 1 || s.length;
+    else if (s.startsWith("//", i)) i = s.indexOf("\n", i) >>> 0;
+    else if (c === '"' || c === "'" || c === "`") for (i++; i < s.length && s[i] !== c; i++) s[i] === "\\" && i++;
+    else if (c === "{") depth++;
+    else if (c === "}") {
+      if (!--depth && !tag) return i + 1;
+    } else if (c === ">" && tag && !depth) return i + 1;
+  }
+  return s.length;
+}
+
+/** The text written between the tags, without the expressions. */
+function literalOf(inner: string): string {
+  let text = inner;
+  for (let before = ""; before !== text; ) [before, text] = [text, text.replace(/\{[^{}]*\}/g, " ")];
+  return text.replace(/<[^<>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** The value of the attribute `name` of an opening tag, as written: a quoted text, or an expression in braces. */
+function attributeOf(tag: string, name: string): { text?: string; code?: string } {
+  const m = new RegExp(`\\s${name}=(["{])`).exec(tag);
+  if (!m) return {};
+  const at = m.index + m[0].length - 1;
+  return m[1] === "{" ? { code: tag.slice(at, closeOf(tag, at)) } : { text: tag.slice(at + 1, tag.indexOf('"', at + 1)) };
+}
+
+/** The condition that the two lines before line `i` open around it (`x && (`, `x ? (`), else undefined. */
+function conditionOf(lines: string[], i: number): string | undefined {
+  const indent = (l: string) => l.length - l.trimStart().length;
+  const open = lines.slice(Math.max(0, i - 2), i).reverse().find((x) => /(?:&&|\?) \($/.test(x) && indent(x) < indent(lines[i]!));
+  if (!open) return undefined;
+  const code = open.trim().replace(/\s*(?:&&|\?) \($/, "");
+  // what is left of the `{` that is still open, and of the branch before, is not part of the condition
+  return code.replace(/^.*\{(?![^{}]*\})/, "").replace(/^(?:\)\s*)?:\s*|^return\s+\(?/, "").trim() || undefined;
+}
 
 /** The words of a comment, without its marks. */
 const wordsOf = (comment: string) =>
@@ -123,6 +180,50 @@ export function buildDetails(root: string): OutlineDetails {
       return { name, file, line: lineAt(s, m.index), texts: wordsIn(body, dictsOf(s)).slice(0, 3).map((x) => clip(x, 60)) };
     };
 
+    /** The components of a file, each with what its `<Name` lines place: a component of the file, or a name it imports (renamed or not). */
+    const placesOf = (file: string, lines: string[]) => {
+      const own = partsOf(lines);
+      const names = new Map(own.map((p) => [p.name, { file, name: p.name }]));
+      for (const i of importsOf(file)) for (const [name, alias] of i.names) names.set(alias ?? name!, { file: i.file, name: name! });
+      return own.map((p) => {
+        const uses = new Map<string, { file: string; name: string; line: number }>();
+        lines.slice(p.line - 1, p.end).forEach((l, i) => {
+          if (COMMENT_LINE.test(l)) return;
+          // `<` right after a word is a type argument, not an element
+          for (const m of l.matchAll(/(?<![\w$.])<([A-Z]\w*)(?=[\s/>]|$)/g)) {
+            const to = names.get(m[1]!);
+            if (to && !uses.has(`${to.file}#${to.name}`)) uses.set(`${to.file}#${to.name}`, { ...to, line: p.line + i });
+          }
+        });
+        return { ...p, uses: [...uses.values()] };
+      });
+    };
+
+    /** The words of each button: the dictionaries', else the text inside, else its `title` or `aria-label`. A button with none is left out. */
+    const actionsOf = (s: string, lines: string[], dicts: Map<string, string>, heads: { line: number; text: string }[]) =>
+      [...s.matchAll(/<button(?=[\s/>])/g)].flatMap((m) => {
+        const line = lineAt(s, m.index);
+        if (COMMENT_LINE.test(lines[line - 1]!)) return [];
+        const open = closeOf(s, m.index);
+        const tag = s.slice(m.index, open);
+        const close = tag.endsWith("/>") ? open : Math.max(s.indexOf("</button>", open), open);
+        const inner = s.slice(open, close);
+        const attribute = (name: string) => {
+          const a = attributeOf(tag, name);
+          return a.code ? wordsIn(a.code, dicts) : a.text ? [a.text] : [];
+        };
+        let words = wordsIn(inner, dicts);
+        if (!words.length) words = [literalOf(inner)].filter((x) => /[\p{L}\p{N}]/u.test(x));
+        if (!words.length) words = attribute("title");
+        if (!words.length) words = attribute("aria-label");
+        // a heading here that begins with these words would draw them twice (inside the button, or one that reads on into it); when
+        // they come later in its text, a figure may cut them, so the button is listed
+        const end = lineAt(s, close);
+        const here = (h: { line: number }) => (h.line >= line && h.line <= end) || (h.line < line && line <= h.line + 3 && />\s*$/.test(lines[h.line - 1]!));
+        const shown = heads.some((h) => here(h) && `${h.text} / `.startsWith(`${words.join(" / ")} / `));
+        return words.length && !shown ? [{ line, text: words.slice(0, 3).map((x) => clip(x, 60)).join(" / ") }] : [];
+      });
+
     const screenOf = (file: string) => {
       const s = read(file);
       const dicts = dictsOf(s);
@@ -207,7 +308,9 @@ export function buildDetails(root: string): OutlineDetails {
       return {
         file,
         doc: sentence(headerOf(s) || commentBefore(s, s.search(/export function [A-Z]/)), 260),
-        heads: heads.map(({ line, text, fns, routes, own }): Head => ({ line, text, own, by: [...fns.map((n) => ({ name: n, file: libs.get(n)!.file, line: libs.get(n)!.line })), ...routes] })),
+        heads: heads.map(({ line, text, fns, routes, own }): Head => ({ line, text, own, by: [...fns.map((n) => ({ name: n, file: libs.get(n)!.file, line: libs.get(n)!.line })), ...routes], when: conditionOf(lines, line - 1) })),
+        parts: placesOf(file, lines),
+        actions: actionsOf(s, lines, dicts, heads),
       };
     };
     return [...reached].filter((f) => f.endsWith(".tsx")).sort().map(screenOf);

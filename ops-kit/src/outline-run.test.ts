@@ -42,10 +42,10 @@ const DETAILS = {
 const CONFIG = { outline: { leaveOut: [{ name: "documents", pattern: "\\.md$" }, { name: "settings", pattern: "\\.json$" }], details: ["cat", "details.json"] } };
 
 /** v1.0.0 has a list; v1.1.0 comes after it; then a chat is built in two places, with a document of its own, a fix, and a source nobody's reading finds. */
-function makeRepo(): string {
+function makeRepo(details: unknown = DETAILS): string {
   const dir = tmp("repo");
   git(dir, "init", "-q", "-b", "main");
-  commit(dir, "feat: the list", { "ops.config.json": JSON.stringify(CONFIG), "details.json": JSON.stringify(DETAILS), "ui/list.tsx": "// the list\n", "core/wait.ts": "/** What waits. */\n" });
+  commit(dir, "feat: the list", { "ops.config.json": JSON.stringify(CONFIG), "details.json": JSON.stringify(details), "ui/list.tsx": "// the list\n", "core/wait.ts": "/** What waits. */\n" });
   git(dir, "tag", "v1.0.0");
   commit(dir, "feat: sort the list", { "ui/list.tsx": "// the list, sorted\n" });
   git(dir, "tag", "v1.1.0");
@@ -213,6 +213,22 @@ describe("outline build", () => {
     expect(html).toContain("<h1>Sample: overview</h1>");
     expect(result.name).toBe(result.sha.slice(0, 12));
     expect(existsSync(join(dir, "outline-state", "place.json"))).toBe(true);
+  });
+
+  test("the parts and the buttons of the details draw the figures and change nothing of what a runner is asked", async () => {
+    const [screen] = DETAILS.screens;
+    const drawn = {
+      ...DETAILS,
+      screens: [{ ...screen!, heads: screen!.heads.map((h) => ({ ...h, when: "rows.length > 0" })), parts: [{ name: "List", line: 1, end: 9, uses: [] }], actions: [{ line: 1, text: "開くボタン" }] }],
+    };
+    const plain: string[] = [];
+    const withParts: string[] = [];
+    const flat = await build(makeRepo(), fakeAsk(plain));
+    const parts = await build(makeRepo(drawn), fakeAsk(withParts));
+    expect(parts.html).toContain(">開くボタン<");
+    expect(flat.html).toContain('aria-label="画面の構造 list.tsx"');
+    expect(withParts.length).toBe(2);
+    expect(withParts).toEqual(plain);
   });
 
   test("other repo: with no details, no version before and no origin, the page is written through the same instructions", async () => {

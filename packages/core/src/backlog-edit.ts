@@ -11,7 +11,7 @@ import { findSecrets, hostAws } from "../../../ops-kit/src/secrets.ts";
 import { fieldValue, UsageError, type Field } from "../../../ops-kit/src/set.ts";
 import { syncsGithub } from "./backlog-gh.ts";
 import { criteria, confirmationsOf } from "./backlog-item.ts";
-import { DECISION_HEADING, ANSWER_HEADING, HOLD_HEADING, proceedingAnswer, type Comment } from "./backlog-comments.ts";
+import { DECISION_HEADING, ANSWER_HEADING, HOLD_HEADING, isQuestion, isRecordedDecision, isWithdrawal, proceedingAnswer, questionIdsOnRecord, withdrawalOf, type Comment } from "./backlog-comments.ts";
 import { rejectLine } from "./asks-rejected.ts";
 import { isRecordedAnswer, judgedComments, recordedAnswers } from "./backlog-answers.ts";
 import { shown, projectItemOf, issueRecord, shownRecords, givenOnScreen } from "./backlog-stored.ts";
@@ -301,9 +301,12 @@ function shownComments(db: Db, source: BacklogSource, n: number): Comment[] {
   const own = issueRecord(db, source, n)?.externalId;
   const sentAt = new Map(records.flatMap((r) => (r.objectKind === "comment" && r.remote ? [[r.externalId, (r.remote as BacklogCommentData).createdAt] as const] : [])));
   const answers = recordedAnswers(db.listBacklogAnswerOperations(source, ANSWER_HEADING), (id) => (id === own ? n : undefined), (id) => sentAt.get(id)).get(n) ?? [];
+  // a withdrawal takes a question back only when the app has it on record, as `readStoredBacklog` reads it
+  let onRecord: Map<string, string> | null = null;
+  const recorded = (body: string, id: string) => isWithdrawal(body) && isRecordedDecision(body, id, (onRecord ??= questionIdsOnRecord(db.listBacklogAnswerOperations(source, DECISION_HEADING))));
   const stored = records.flatMap((r) => {
     const c = r.objectKind === "comment" ? (r.remote as BacklogCommentData | null) : null;
-    return c && c.issue === n ? [{ body: c.body, createdAt: c.createdAt }] : [];
+    return c && c.issue === n ? [{ body: c.body, createdAt: c.createdAt, ...(recorded(c.body, r.externalId) ? { recorded: true as const } : {}) }] : [];
   });
   return judgedComments(stored, answers);
 }
@@ -318,6 +321,35 @@ function shownComments(db: Db, source: BacklogSource, n: number): Comment[] {
  */
 export type AnswerOpts = { question?: { at: string } } & ({ screen: true; heads: GrantHeads; parts?: string[] } | { screen?: false; person?: boolean; by?: string });
 
+export const QUESTION_WITHDRAWN = "この問いは取り下げられました";
+
+/**
+ * The question of one Issue asked at `at`: one asked at exactly that time, else the newest of that second, one not taken
+ * back first (GitHub gives a question's time to the second: one written here and sent since the screen read it is the same question).
+ */
+function questionAskedAt(comments: Comment[], at: string): Comment | undefined {
+  const questions = comments.filter((x) => isQuestion(x.body));
+  const second = (t: string) => Math.floor(Date.parse(t) / 1000);
+  const same = questions.filter((x) => second(x.createdAt) === second(at));
+  return questions.find((x) => Date.parse(x.createdAt) === Date.parse(at)) ?? same.filter((x) => !withdrawalOf(comments, { at: x.createdAt })).at(-1) ?? same.at(-1);
+}
+
+/**
+ * Whether the question a card with this id showed (`decision:` / `proceed:`, the workspace, the Issue and the question's
+ * time) was taken back before any answer to it: what a screen read before then is told, its card being off the list by now.
+ */
+export function isWithdrawnAsk(db: Db, id: string): boolean {
+  const m = /^(?:decision|proceed):(.+)#(\d+)@(.+)$/.exec(id);
+  const source = m && db.getWorkspaceBacklogSource(m[1]!);
+  if (!source) return false;
+  const comments = shownComments(db, source, Number(m[2]));
+  const q = questionAskedAt(comments, m[3]!);
+  const taken = q && withdrawalOf(comments, { at: q.createdAt });
+  if (!taken) return false;
+  const answer = proceedingAnswer(comments, { at: q.createdAt });
+  return !answer || Date.parse(answer.at) > Date.parse(taken.at);
+}
+
 /**
  * `## 回答` + text on Issue n, then the needs-decision label off, kept here and sent in that order. Returns the id of
  * the comment's operation.
@@ -327,7 +359,8 @@ export type AnswerOpts = { question?: { at: string } } & ({ screen: true; heads:
  * names no question is to the newest one). Still open = no `## 回答` reads as its answer yet — or it is the Issue's
  * newest question and the label is on: the label is the record that it waits, also over a `## 回答` written on GitHub
  * by hand, and an answer kept here takes the label off with it. Anything else — no question named, a newer question,
- * one answered meanwhile through another route — is a `BacklogEditError` (409) and nothing is written. The check and
+ * one answered meanwhile through another route — is a `BacklogEditError` (409) and nothing is written; so is an answer
+ * to a question taken back (`withdrawalOf`), which is none of the questions compared here. The check and
  * the write are one synchronous stretch, so of two answers to one question the second finds the first. An Issue with
  * no `## 判断待ち` at all waits by its label alone: there is no question to check.
  * The label comes off only when this answer is to the Issue's newest `## 判断待ち`: an answer to an older question does
@@ -341,7 +374,10 @@ export function answerStoredDecision(db: Db, source: BacklogSource, n: number, t
   // from here to the write nothing is awaited: what is checked is what the write is made on
   const before = shownComments(db, source, n);
   const starts = (x: Comment, heading: string) => x.body.trimStart().startsWith(heading);
-  const asked = before.filter((x) => starts(x, DECISION_HEADING));
+  const asked = before.filter((x) => isQuestion(x.body) && !withdrawalOf(before, { at: x.createdAt }));
+  // the question the answer names
+  const q = opts.question && questionAskedAt(before, opts.question.at);
+  if (q && !asked.includes(q)) throw new BacklogEditError(QUESTION_WITHDRAWN, 409);
   // a question the work went on from has no label to take off
   const labelled = (shown(rec) as BacklogIssueData).labels.includes("needs-decision");
   let off = labelled;
@@ -351,9 +387,6 @@ export function answerStoredDecision(db: Db, source: BacklogSource, n: number, t
     const alone = [...before.filter((x) => !starts(x, ANSWER_HEADING)), { body: mine.body, createdAt: mine.createdAt }].sort((x, y) => Date.parse(x.createdAt) - Date.parse(y.createdAt));
     const answers = (d: Comment) => proceedingAnswer(alone, { at: d.createdAt }) !== null;
     const newest = asked.at(-1)!;
-    // GitHub gives a question's time to the second: one written here and sent since the screen read it is the same question
-    const second = (at: string) => Math.floor(Date.parse(at) / 1000);
-    const q = opts.question ? asked.filter((x) => second(x.createdAt) === second(opts.question!.at)).at(-1) : undefined;
     const open = !!q && ((q === newest && labelled) || proceedingAnswer(before, { at: q.createdAt }) === null);
     if (!q || !open || !answers(q)) throw new BacklogEditError("問いが変わりました。読み直してから回答してください", 409);
     off = labelled && answers(newest);

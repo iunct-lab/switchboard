@@ -1,6 +1,6 @@
 import type { BacklogIssueData, EventEnvelope, BacklogRepositoryKey, Intervention, InterventionReason, InterventionUnknown, InterventionView, InterventionWindow, StopRecord, Workspace } from "@switchboard/protocol";
 import { proceedLine } from "../../../ops-kit/src/ask-line.ts";
-import { ANSWER_HEADING, DECISION_HEADING, PROCEED_OVERTURNED, questionsAnswered } from "./backlog-comments.ts";
+import { ANSWER_HEADING, PROCEED_OVERTURNED, isQuestion, isWithdrawal, questionsAnswered, questionsWithdrawn } from "./backlog-comments.ts";
 import { waitsOf } from "./backlog-waits.ts";
 import { withoutMarker } from "./backlog-merge.ts";
 import type { Db } from "./db.ts";
@@ -59,7 +59,8 @@ export function warmInterventions(db: Db, workspaces: Workspace[]): void {
  * counts here) and proceeded (went on with the recommendation). An ask the daemon sent again (same body without the op marker within
  * `ANSWER_DUPLICATE_MS`) counts once, as answers do. A `## 回答` that names its question (`— 問い <time>`) answers that ask
  * only, and the asks it leaves are answered by a later answer; one that names none answers every ask before it that is
- * not answered yet (`questionsAnswered`, as `userWait` in flow.ts reads it). An answer adds one time (from the earliest
+ * not answered yet (`questionsAnswered`, as `userWait` in flow.ts reads it). A `## 判断待ちの取り下げ` takes its ask out of those
+ * waiting (`questionsWithdrawn`): it is still counted as asked. An answer adds one time (from the earliest
  * of the asks in the window it answers) to the median, and one to overturned when it has a `PROCEED_OVERTURNED` line and
  * one of those asks proceeded. null median = none answered.
  */
@@ -73,7 +74,7 @@ export function questionCounts(issues: Map<number, IssueInfo>, from: number, to:
     for (const c of [...info.comments].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))) {
       const at = Date.parse(c.createdAt);
       const text = c.body.trimStart();
-      if (text.startsWith(DECISION_HEADING)) {
+      if (isQuestion(text)) {
         const body = withoutMarker(c.body).trim();
         const before = said.get(body);
         if (before !== undefined && at - before <= ANSWER_DUPLICATE_MS) continue;
@@ -84,6 +85,10 @@ export function questionCounts(issues: Map<number, IssueInfo>, from: number, to:
         if (go) proceeded++;
         else stopped++;
         pending.push({ at, proceeded: go });
+      } else if (isWithdrawal(text)) {
+        // taken back: no longer waits for an answer, and its wait is not counted
+        const gone = new Set(questionsWithdrawn(c.body, asked, at));
+        pending = pending.filter((a) => !gone.has(a.at));
       } else if (text.startsWith(ANSWER_HEADING) && pending.length) {
         const closed = new Set(questionsAnswered(c.body, asked));
         const answered = pending.filter((a) => closed.has(a.at));

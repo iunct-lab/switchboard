@@ -81,6 +81,14 @@ describe("an envelope cannot be the person's answer", () => {
     expect(ec2.listBacklogRecords(S).filter((r) => r.objectKind === "comment")).toEqual([]);
   });
 
+  test("a comment that takes a question back (withdrawn) is refused too: a work machine ends no question", async () => {
+    await forge({ op: commentOp(1, { body: "## 判断待ちの取り下げ\n不要 — 問い 2026-11-17T00:00:00Z" }) });
+    await forge({ op: commentOp(2, { body: "## 判断待ち\n**問い**: 次の問い" }) });
+    await take();
+    expect(pending()).toEqual([importedId("pc1", UUID(2))]);
+    expect(reasons()[0]).toContain("## 判断待ちの取り下げ");
+  });
+
   test("the screen's answer is read only from an operation made on this instance, whatever one from a work machine carries", () => {
     answerStoredDecision(ec2, S, 12, "A で進める", t, { screen: true, heads: {} });
     const own = ec2.listPendingBacklogOperations(S).find((o) => o.kind === "comment")!;

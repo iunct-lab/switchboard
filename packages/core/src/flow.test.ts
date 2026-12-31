@@ -74,6 +74,16 @@ describe("flow", () => {
     expect(f.reviewRounds).toEqual([0, 0, 0]);
   });
 
+  test("a withdrawn ask adds no waiting time and is not counted as a second ask", () => {
+    const raw = madeUpPbi(false);
+    const take = comment("10:20", `## 判断待ちの取り下げ\n不要 — 問い ${at("10:00")}`);
+    raw.comments = [comment("10:00", "## 判断待ち"), take, comment("11:00", "## 回答")];
+    expect(flowOfPbi(raw, null).userWaitMs).toBe(0);
+    expect(flowOfPbi(raw, null).userWaits).toBe(1);
+    raw.comments = [comment("10:00", "## 判断待ち"), comment("10:10", "## 判断待ち"), take, comment("11:00", "## 回答")];
+    expect(flowOfPbi(raw, null).userWaitMs).toBe(50 * MIN);
+  });
+
   test("userWaits counts the ## 判断待ち comments of the PBI and its Tasks, not a mention of them", () => {
     const raw = madeUpPbi();
     expect(flowOfPbi(raw, null).userWaits).toBe(1); // the PBI's one ask

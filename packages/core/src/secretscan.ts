@@ -33,6 +33,8 @@ export const REMEDY: Record<string, string> = {
   "aws-key": REVOKE,
   "github-token": REVOKE,
   "gitlab-token": REVOKE,
+  "anthropic-token": REVOKE,
+  "openai-key": REVOKE,
   "private-key": REVOKE,
   "bearer-token": REVOKE,
   "invite-secret": REVOKE,

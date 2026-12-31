@@ -483,7 +483,7 @@ describe("asksFromBacklog", () => {
 
 describe("proceedingAsks", () => {
   const GO = ["## 判断待ち", "**問い**: どちらの読みで作るか", "**選択肢**:", "- A: 置き換える — 影響: URL はそのまま", "- B: 新しい画面 — 影響: Rail が増える", "**推奨**: A — 画面を増やさない", "**進め方**: 推奨で進める — 戻せる"].join("\n");
-  const q = (over: Partial<ProceedingQuestion> = {}): ProceedingQuestion => ({ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: GO, at: "2026-10-07T00:00:00Z", answer: null, closedAt: null, recorded: false, ...over });
+  const q = (over: Partial<ProceedingQuestion> = {}): ProceedingQuestion => ({ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: GO, at: "2026-10-07T00:00:00Z", answer: null, withdrawn: null, closedAt: null, recorded: false, ...over });
 
   test("an open PBI's is open, going on by itself, and takes a confirmation, a choice or words — never a hold or a policy", () => {
     const [a] = proceedingAsks([q()], NOW);
@@ -564,7 +564,7 @@ describe("withGone", () => {
 
   test("a question going on by its recommendation, and a tool approval, are never taken off this way", () => {
     const all: GoneFacts = { endOf: () => ({ kind: "issue", state: "CLOSED", at: NOW }), newerStageDone: () => NOW, jobEnded: () => NOW, laterRunDone: () => NOW };
-    const going = proceedingAsks([{ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: DECISION, at: "2026-10-07T00:00:00Z", answer: null, closedAt: null, recorded: false }], NOW);
+    const going = proceedingAsks([{ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: DECISION, at: "2026-10-07T00:00:00Z", answer: null, withdrawn: null, closedAt: null, recorded: false }], NOW);
     const approval = { ...decision(), id: "approval:tk_1:p1", kind: "approval" as const };
     expect(withGone([...going, approval], all, NOW).map((a) => a.state)).toEqual(["open", "open"]);
   });

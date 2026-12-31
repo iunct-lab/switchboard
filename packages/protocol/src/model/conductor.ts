@@ -12,7 +12,17 @@ const text = z.string().trim().min(1).max(20_000);
 export const MAX_CONDUCT_FENCE = 60_000;
 /** Every one of them is written out to each turn and patrol of the conductor. */
 export const MAX_NOTIFY_TEXT = 200;
+/** How many questions, or Issues of questions, one `show` names at most. */
+const MAX_SHOW = 20;
 export const ConductOp = z.union([
+  /**
+   * Puts questions, with their buttons, into the conversation; nothing is answered. An item is one question, or every
+   * question of one Issue. `choice`: the one the person already said in words, shown as chosen for them to press.
+   */
+  z.strictObject({
+    op: z.literal("show"),
+    items: z.array(z.union([z.strictObject({ ask: id, choice: text.optional() }), z.strictObject({ workspaceId: id, issue: z.number().int().positive() })])).min(1).max(MAX_SHOW),
+  }),
   /** A choice of the question `ask`: its whole line, or its short head (`A`). */
   z.strictObject({ op: z.literal("answer"), ask: id, choice: text }),
   z.strictObject({ op: z.literal("answer"), ask: id, text }),

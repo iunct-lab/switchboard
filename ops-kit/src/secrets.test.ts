@@ -8,12 +8,16 @@ import { awsAccountIds, awsNames, findSecrets, hostAws, SECRET_KINDS } from "./s
 const A = (n: number) => "A".repeat(n);
 const code = ["QWJK", "ZRTP"].join("-");
 const account = "4".repeat(12);
+const anthropic = (kind: string) => `${"sk"}-ant-${kind}-${A(40)}`;
+const openai = (head: string) => `${"sk"}-${head}${A(20)}${"T3Blbk"}FJ${A(20)}`;
 const hit: Record<string, string> = {
   "approval-url": `承認: https://device.example/?user_code=${code}`,
   "device-code": `コード ${code} を入力してください`,
   "aws-key": `key: ${"AKIA"}${A(16)}`,
   "github-token": `token ${"ghp"}_${A(36)}`,
   "gitlab-token": `PRIVATE-TOKEN: ${"glpat"}-${A(20)}`,
+  "anthropic-token": `token ${anthropic("oat01")}`,
+  "openai-key": `key: ${openai("proj-")}`,
   "private-key": `-----BEGIN ${"OPENSSH"} PRIVATE KEY-----`,
   "bearer-token": `Authorization: Bearer ${A(24)}`,
   "account-id": `aws sso login --profile AdministratorAccess-${account}`,
@@ -44,6 +48,29 @@ describe("findSecrets", () => {
     expect(findSecrets(`device code:\n\`\`\`\n${code}\n\`\`\``)).toEqual([{ kind: "device-code", line: 3 }]);
     // a sentence above is not a label: the line below is read on its own
     expect(findSecrets(`aws sso login --profile <profile> を実行した\nrun ${account} finished`)).toEqual([]);
+  });
+
+  test("Anthropic's keys and tokens and OpenAI's keys hit alone and after a variable name", () => {
+    for (const [kind, line] of [
+      ...["api03", "admin01", "oat01", "ort01"].flatMap((k) => [["anthropic-token", anthropic(k)], ["anthropic-token", `ANTHROPIC_API_KEY=${anthropic(k)}`]] as const),
+      // the shortest body
+      ["anthropic-token", `${"sk"}-ant-api03-${A(20)}`],
+      ...["", "proj-", "svcacct-", "admin-"].map((head) => ["openai-key", openai(head)] as const),
+    ] as const) expect({ line, hits: findSecrets(line) }).toEqual({ line, hits: [{ kind, line: 1 }] });
+  });
+
+  test("a withheld Anthropic or OpenAI value and a word that only holds sk- do not hit", () => {
+    for (const line of [
+      "`sk-ant-…` と `sk-proj-…` は伏せた書き方",
+      `${"sk"}-ant-oat01-${"X".repeat(24)}`,
+      // no type and number: a sample value, not a key
+      `${"sk"}-ant-${"X".repeat(40)}`,
+      `${"sk"}-ant-api03-your-api-key-here`,
+      `di${anthropic("oat01")}`,
+      `ta${openai("")}`,
+      // no marker inside: another product's key, or a long name
+      `${"sk"}-${A(48)}`,
+    ]) expect({ line, hits: findSecrets(line) }).toEqual({ line, hits: [] });
   });
 
   test("a hit never carries the value", () => {

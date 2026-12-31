@@ -1767,3 +1767,70 @@ describe("an answer on a request that already has PBIs (stage derived)", () => {
     expect(startedSince(before)).toHaveLength(0);
   });
 });
+
+describe("withdrawn questions", () => {
+  const source = () => core!.db.getWorkspaceBacklogSource(meta().id)!;
+  const QUESTION = ["## 判断待ち", "", "**問い**: 読み口をどちらにするか", "**選択肢**:", "- A: 今のまま", "- B: 書き換える", "**推奨**: A — 戻せる", "**進め方**: 推奨で進める — 戻せる変更"].join("\n");
+  const answersKept = () => queued().filter((o) => o[1] === "comment" && (o[3] as { body: string }).body.startsWith("## 回答"));
+  const second = () => Math.floor(Date.now() / 1000) * 1000 - 60_000;
+  /** Two questions asked in one second on the PBI 304 (no label), as the app writes them. */
+  async function twoAsked() {
+    const fake = fakeGh();
+    const base = await boot(fake.gh);
+    const t = second();
+    commentStoredIssue(core!.db, source(), 304, QUESTION, t + 100);
+    commentStoredIssue(core!.db, source(), 304, QUESTION, t + 700);
+    const proceeding = (await asks(base)).filter((a) => a.proceeding && a.issue?.number === 304).sort((a, b) => a.at - b.at);
+    expect(proceeding.map((a) => [a.state, a.at])).toEqual([["open", t + 100], ["open", t + 700]]);
+    const withdraw = (at: number) => commentStoredIssue(core!.db, source(), 304, `## 判断待ちの取り下げ\n計画を直した — 問い ${new Date(at).toISOString()}`);
+    return { base, t, first: proceeding[0]!, other: proceeding[1]!, withdraw };
+  }
+
+  test("an answer to a withdrawn question, read before it was withdrawn, is refused on every route and writes and starts nothing", async () => {
+    const { base, t, first, other, withdraw } = await twoAsked();
+    withdraw(t + 100);
+    for (const a of [{ kind: "confirm", ok: true }, { kind: "choice", choice: "B: 書き換える" }, { kind: "text", text: "B で" }]) {
+      const r = await answer(base, first.id, a);
+      expect([r.status, ((await r.json()) as AskChanged).error]).toEqual([409, "この問いは取り下げられました"]);
+    }
+    const all = await answer(base, `proceed-all:${meta().id}`, { kind: "confirm", ok: true }, true, { askIds: [first.id] });
+    expect((await all.json()) as object).toEqual({ confirmed: [] });
+    // the Backlog screen's box and the kit's call name the question by its time
+    expect(() => answerStoredDecision(core!.db, source(), 304, "B で", Date.now(), { question: { at: new Date(t + 100).toISOString() } })).toThrow("この問いは取り下げられました");
+    expect(answersKept()).toEqual([]);
+    expect(stageTasks(304)).toHaveLength(0);
+    const now = await asks(base);
+    const gone = now.find((a) => a.id === first.id)!;
+    expect(gone).toMatchObject({ state: "resolved", needs: "auto", reason: "取り下げた: 計画を直した", answers: [] });
+    expect(gone.proceeding).toBeUndefined();
+    // the other one of the same second takes its answer, the one that names the same second only
+    expect(now.find((a) => a.id === other.id)).toMatchObject({ state: "open", proceeding: true });
+    expect((await answer(base, other.id, { kind: "confirm", ok: true })).status).toBe(200);
+    expect(answersKept()).toHaveLength(1);
+  });
+
+  test.each([true, false])("a withdrawn question that waited by its label is refused as withdrawn too (label taken off: %p)", async (off) => {
+    const base = await boot(fakeGh().gh);
+    const at = second() + 100;
+    askStoredDecision(core!.db, source(), 304, "**問い**: 公開するか\n**進め方**: 止めて待つ — 公開", at);
+    const read = (await asks(base)).find((a) => a.id.startsWith("decision:") && a.issue?.number === 304)!;
+    expect(read.state).toBe("open");
+    commentStoredIssue(core!.db, source(), 304, `## 判断待ちの取り下げ\n要らない — 問い ${new Date(at).toISOString()}`);
+    if (off) editStoredIssue(core!.db, source(), 304, { labels: { add: [], remove: ["needs-decision"] } });
+    // the Backlog screen's box names the question by its time
+    const box = fetch(`${base}/api/backlog/304/answer`, { method: "POST", headers: { origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ workspaceId: meta().id, text: "公開する", at: new Date(at).toISOString() }) });
+    for (const r of [await answer(base, read.id, { kind: "text", text: "公開する" }), await box]) expect([r.status, ((await r.json()) as AskChanged).error]).toEqual([409, "この問いは取り下げられました"]);
+    expect(answersKept()).toEqual([]);
+    expect(stageTasks(304)).toHaveLength(0);
+  });
+
+  test("withdrawn questions no longer keep their PBI from 実装", async () => {
+    const { base, t, withdraw } = await twoAsked();
+    const unconfirmed = async () => ((await (await fetch(`${base}/api/backlog`)).json()) as Backlog).items.find((i) => i.number === 304)!.unconfirmed;
+    expect(await unconfirmed()).toEqual([304]);
+    withdraw(t + 100);
+    expect(await unconfirmed()).toEqual([304]);
+    withdraw(t + 700);
+    expect(await unconfirmed()).toEqual([]);
+  });
+});

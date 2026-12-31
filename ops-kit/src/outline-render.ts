@@ -7,6 +7,7 @@
 import { basename } from "node:path";
 import type { OutlineDetails } from "./outline-details.ts";
 import { AUTO, type Output, type Placement, PLACES, type VersionFiles } from "./outline-place.ts";
+import { esc, framesOf, headKey, type Marks, partsOf, pickFrames, screenSvg } from "./outline-screens.ts";
 import type { Change, Head, Setting, Summary } from "./outline-summary.ts";
 
 export type PageMaterial = {
@@ -25,6 +26,8 @@ export type PageMaterial = {
   /** The files the version has and `since` does not. */
   added: Set<string>;
   timers: OutlineDetails["timers"];
+  /** The screens of the details: what the figures of the outputs are drawn from. */
+  screens: OutlineDetails["screens"];
   summary: Summary;
   architectureHtml?: string;
 };
@@ -57,6 +60,18 @@ summary{cursor:pointer;color:var(--mute)}
 code{font-size:.85em}
 .idx{columns:3;column-gap:24px;font-size:.9rem}
 .tw{overflow-x:auto}
+.figs{display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px;overflow-x:auto;margin:.6em 0}
+.scr{flex:none;font-size:12px}
+.scr text{fill:var(--fg)}
+.scr .name{fill:var(--mute);font-weight:700}
+.scr .folded,.scr .when{fill:var(--mute)}
+.scr .when{font-size:10px}
+.scr rect{fill:none;stroke:var(--line)}
+.scr rect.btn{stroke:var(--mute)}
+.scr rect.on{fill:var(--h-bg);stroke:var(--h);stroke-width:1.5}
+.scr rect.no{fill:var(--h);stroke:none}
+.scr text.no{fill:var(--card);font-size:10px;font-weight:700}
+.no{display:inline-block;min-width:1.6em;border-radius:4px;background:var(--h);color:var(--card);font-size:.76rem;font-weight:700;text-align:center;padding:0 3px}
 @media (max-width:700px){.idx{columns:1}td,td.n{display:block;width:auto}}
 </style>`;
 
@@ -65,7 +80,6 @@ const OTHER = "そのほか";
 /** How many outputs a feature names, the ones most of its changes touched; the rest is a number (each output's card names the feature). */
 const MAIN_OUTPUTS = 5;
 
-const esc = (s: unknown): string => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const list = (items: string[], cls = ""): string => (items.length ? `<ul${cls && ` class="${cls}"`}>${items.map((x) => `<li>${x}</li>`).join("")}</ul>` : "");
 const fold = (title: string, body: string): string => `<details><summary>${title}</summary>${body}</details>`;
 const autoBadge = (a: (typeof AUTO)[number]): string => `<span class="b ${a}">${AUTO_LABEL[a]}</span>`;
@@ -105,6 +119,30 @@ export function renderOutline(m: PageMaterial): string {
       (unsorted.length ? `<h4>機能にまとまらなかった変更（${unsorted.length}）</h4>${list(unsorted.map(change))}` : "")
     : "<p>比べる前の版が無い。</p>";
 
+  const parts = partsOf(m.screens);
+  const frames = framesOf(parts);
+  const drawable = new Set(parts.flatMap((p) => p.items.flatMap((x) => x.key ?? [])));
+  /**
+   * What the figures of an output emphasize: its wordings, each with the number of its row of the table; with none, the parts of its
+   * own files. `numbered`: the rows that have a wording in a figure.
+   */
+  const marksOf = (o: Output, rows: Summary["info"]): { marks: Marks; numbered: Set<number> } => {
+    const marks: Marks = new Map();
+    const numbered = new Set<number>();
+    rows.forEach((row, k) => {
+      for (const key of row.heads.map(headKey).filter((key) => drawable.has(key))) {
+        marks.set(key, [...(marks.get(key) ?? []), k + 1]);
+        numbered.add(k);
+      }
+    });
+    if (!marks.size) for (const p of parts) if (o.files.includes(p.file)) marks.set(p.key, []);
+    return { marks, numbered };
+  };
+  const figures = (marks: Marks): string => {
+    const { picked, others } = pickFrames(frames, marks.keys());
+    if (!picked.length) return "";
+    return `<div class="figs">${picked.map((f) => screenSvg(f, marks)).join("")}</div>${others.length ? `<div class="meta">ほかに出る画面: ${others.map(esc).join("、")}</div>` : ""}`;
+  };
   const card = (o: Output, i: number): string => {
     const own = info.filter((x) => x.output === i);
     const timers = m.timers.filter((t) => o.files.includes(t.file));
@@ -117,9 +155,12 @@ export function renderOutline(m: PageMaterial): string {
       mine.length ? fold(`前の文書の版からの変更 ${mine.length} 件`, list(mine.map(change))) : "",
       fold(`ソース ${o.files.length} 本`, files(o.files)),
     ];
+    const { marks, numbered } = marksOf(o, own);
+    const number = (k: number): string => (numbered.has(k) ? `<span class="no">${k + 1}</span> ` : "");
     return (
       `<section class="card output" id="o${i + 1}"><h3>${esc(o.name)} ${autoBadge(o.auto)}${newOutput(o, "この版で新しい")}</h3><p>${esc(o.what)} <span class="mute">受け取る所: ${esc(o.where.join("・"))}</span></p>` +
-      (own.length ? `<table><tbody>${own.map((x) => `<tr><td class="n">${esc(x.name)} ${autoBadge(x.auto)}<div>${esc(x.what)}</div></td><td>${list(x.heads.map(head))}</td></tr>`).join("")}</tbody></table>` : "") +
+      (own.length ? `<table><tbody>${own.map((x, k) => `<tr><td class="n">${number(k)}${esc(x.name)} ${autoBadge(x.auto)}<div>${esc(x.what)}</div></td><td>${list(x.heads.map(head))}</td></tr>`).join("")}</tbody></table>` : "") +
+      figures(marks) +
       `<div class="meta">${meta.join("")}</div></section>`
     );
   };

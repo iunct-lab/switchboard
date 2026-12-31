@@ -581,6 +581,9 @@ const isShown = (now: number) => (a: Ask) => a.state === "open" || a.state === "
 /** Why a question the work went on from is over without an answer: its PBI closed with the recommendation standing. */
 export const PROCEED_SETTLED = "推奨で確定した";
 
+/** What the reason of a question its writer took back starts with; the first line of why follows it. */
+const PROCEED_WITHDRAWN = "取り下げた: ";
+
 /** The reason of a question the work went on from whose confirmation a PBI's 実装 waits for. */
 export const PROCEED_HELD = "実装の判断（推奨の確定待ち）";
 
@@ -589,7 +592,9 @@ export const PROCEED_HELD = "実装の判断（推奨の確定待ち）";
  * The planning goes on without an answer (`needs` auto), so those are not among the person's open questions; one that
  * keeps a PBI's 実装 from starting (`holds` names the PBIs: the queue waits for the confirmation) is the person's
  * (`needs` person, `PROCEED_HELD`; its `next` names them without promising a start, as something else may hold them too). Open while the PBI is and no `## 回答` came — the person confirms it, or overturns
- * it with another answer; answered once one came; resolved (`PROCEED_SETTLED`) once the PBI closed without one.
+ * it with another answer; answered once one came; resolved (`PROCEED_SETTLED`) once the PBI closed without one. One taken back
+ * (`withdrawn`) is resolved (`PROCEED_WITHDRAWN`), takes no answer and is not marked `proceeding`, so it is not counted
+ * among the ones settled with their recommendation.
  */
 export function proceedingAsks(list: ProceedingQuestion[], now: number, opts: { mockups?: MockupsOf; holds?: (q: ProceedingQuestion) => number[] } = {}): Ask[] {
   return list
@@ -598,7 +603,9 @@ export function proceedingAsks(list: ProceedingQuestion[], now: number, opts: { 
       const confirmed = !!q.answer && q.answer.body.split("\n").some((l) => l.trim().startsWith(PROCEED_CONFIRMED));
       const [state, changedAt, reason]: [Ask["state"], number, string] = q.answer
         ? ["answered", Date.parse(q.answer.at), confirmed ? "実装の判断（推奨のままで確定）" : "実装の判断（推奨を覆した）"]
-        : q.pbi.open
+        : q.withdrawn
+          ? ["resolved", Date.parse(q.withdrawn.at), `${PROCEED_WITHDRAWN}${q.withdrawn.reason.split("\n")[0]}`]
+          : q.pbi.open
           ? ["open", at, "実装の判断（推奨で進行中）"]
           : ["resolved", q.closedAt ? Date.parse(q.closedAt) : at, PROCEED_SETTLED];
       // the PBIs whose 実装 starts once this one is confirmed: while there is one, the person is waited for
@@ -617,14 +624,16 @@ export function proceedingAsks(list: ProceedingQuestion[], now: number, opts: { 
         issue: q.issue,
         task: null,
         reason: held.length ? PROCEED_HELD : reason,
-        next: held.length
+        next: q.withdrawn
+          ? null
+          : held.length
           ? // not a promise of a start: another unconfirmed question, a prerequisite or a hold may still keep the PBI
             `${held.map((n) => `#${n}`).join(" ")} の実装がこの問いの確定を待っている（確定まで、キューは実装を自動では始めない。ほかに未確定の問いや待ちがあれば、それも済んでから始まる）。違う答えにすると、その答えで直す工程 Task が始まる`
           : `答えなくても #${q.pbi.number} の計画は推奨の案で進む（キューが実装を自動で始めるのは確定の後）。違う答えにすると、その答えで直す工程 Task が始まる`,
         source: { label: `#${q.issue.number} の ## 判断待ち`, url: q.issue.url, taskId: null },
         route: "backlog",
         conditions: [],
-        proceeding: true,
+        ...(q.withdrawn ? {} : { proceeding: true }),
       });
     })
     .filter(isShown(now));

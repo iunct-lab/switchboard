@@ -1,5 +1,5 @@
 import type { Db } from "./db.ts";
-import { ANSWER_HEADING } from "./backlog-comments.ts";
+import { ANSWER_HEADING, WITHDRAWAL_HEADING } from "./backlog-comments.ts";
 
 const DAY_MS = 24 * 3600 * 1000;
 const SENT_KEEP_DAYS = 7;
@@ -17,7 +17,7 @@ export const backlogSentKeepMs = (env: Record<string, string | undefined> = proc
 export const startSentShrink = (db: Pick<Db, "shrinkSentBacklogOperations">, env: Record<string, string | undefined> = process.env): (() => void) => {
   const run = () => {
     try {
-      const { deleted, shrunk } = db.shrinkSentBacklogOperations(Date.now() - backlogSentKeepMs(env), ANSWER_HEADING);
+      const { deleted, shrunk } = db.shrinkSentBacklogOperations(Date.now() - backlogSentKeepMs(env), [ANSWER_HEADING, WITHDRAWAL_HEADING]);
       if (deleted + shrunk >= 1) console.log(`[backlog] shrank ${shrunk} sent operations, deleted ${deleted}`);
     } catch (e) {
       console.error(`[backlog] shrinking sent operations failed: ${String((e as Error)?.message ?? e)}`);

@@ -1,6 +1,6 @@
-// test-reads: .claude/skills/ ops-kit/template/ ops-kit/template-local/ scripts/setup/
+// test-reads: .claude/skills/ ops-kit/template/ ops-kit/template-actions/ ops-kit/template-local/ scripts/setup/
 import { afterAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { bootstrap } from "../ops-kit/src/bootstrap.ts";
@@ -18,6 +18,7 @@ import { checkoutSteps } from "./local-ci.ts";
  */
 const root = join(import.meta.dir, "..");
 const template = join(root, "ops-kit/template");
+const templateActions = join(root, "ops-kit/template-actions");
 const templateLocal = join(root, "ops-kit/template-local");
 const values: Record<string, string> = {
   __OWNER__: "example",
@@ -48,8 +49,8 @@ function filesOf(dir: string): string[] {
   });
 }
 
-function fillTemplate(dir: string, vals: Record<string, string>, from: string = template): void {
-  cpSync(from, dir, { recursive: true });
+function fillTemplate(dir: string, vals: Record<string, string>, ...from: string[]): void {
+  for (const f of from.length ? from : [template]) cpSync(f, dir, { recursive: true });
   for (const f of filesOf(dir)) {
     const text = readFileSync(f, "utf8").replace(/__[A-Z_]+__/g, (m) => vals[m] ?? m);
     writeFileSync(f, text);
@@ -66,11 +67,33 @@ function filled(): string {
   return dir;
 }
 
+/** The template of a repository that chose Actions: the workflows copied over it before the placeholders are filled. */
+function filledWithActions(): string {
+  const dir = mkdtempSync(join(tmpdir(), "switchboard.new-repo-template-actions."));
+  made.push(dir);
+  fillTemplate(dir, values, template, templateActions);
+  return dir;
+}
+
+const placeholdersLeft = (dir: string) => filesOf(dir).flatMap((f) => (readFileSync(f, "utf8").match(/__[A-Z_]+__/g) ?? []).map((m) => `${relative(dir, f)}: ${m}`));
+const authValues = (dir: string) => filesOf(dir).flatMap((f) => findSecrets(readFileSync(f, "utf8")).map((h) => `${relative(dir, f)}:${h.line} ${h.kind}`));
+
 describe("new-repo template", () => {
   test("new-repo template: every placeholder is filled", () => {
+    expect(placeholdersLeft(filled())).toEqual([]);
+  });
+
+  test("new-repo template: no workflow is placed by default; labels.yml is", () => {
     const dir = filled();
-    const left = filesOf(dir).flatMap((f) => (readFileSync(f, "utf8").match(/__[A-Z_]+__/g) ?? []).map((m) => `${relative(dir, f)}: ${m}`));
-    expect(left).toEqual([]);
+    expect(existsSync(join(dir, ".github/workflows"))).toBe(false);
+    expect(existsSync(join(dir, ".github/labels.yml"))).toBe(true);
+  });
+
+  test("new-repo template: with the Actions workflows, every placeholder is filled and no file carries a value usable for auth", () => {
+    const dir = filledWithActions();
+    expect(readdirSync(join(dir, ".github/workflows")).sort()).toEqual(["ci.yml", "labels.yml", "project-autoadd.yml"]);
+    expect(placeholdersLeft(dir)).toEqual([]);
+    expect(authValues(dir)).toEqual([]);
   });
 
   test("new-repo template: lint passes on the filled config", async () => {
@@ -92,13 +115,11 @@ describe("new-repo template", () => {
   });
 
   test("new-repo template: no file carries a value usable for auth", () => {
-    const dir = filled();
-    const hits = filesOf(dir).flatMap((f) => findSecrets(readFileSync(f, "utf8")).map((h) => `${relative(dir, f)}:${h.line} ${h.kind}`));
-    expect(hits).toEqual([]);
+    expect(authValues(filled())).toEqual([]);
   });
 
   test("new-repo template: without ci.steps, local-ci still reads at least one step from ci.yml (another repository has no scripts/ci.ts)", async () => {
-    const dir = filled();
+    const dir = filledWithActions();
     const cfgPath = join(dir, "ops.config.json");
     const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { ci?: unknown };
     delete cfg.ci;

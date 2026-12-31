@@ -1,8 +1,9 @@
 // test-reads: packages/core/fixtures/
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import type { AgentEvent, AskList, RunnerAdapter, RunnerSession, StartOptions, Task } from "@switchboard/protocol";
+import { choiceKey, myTurnAsks, type AgentEvent, type AskList, type RunnerAdapter, type RunnerSession, type StartOptions, type Task } from "@switchboard/protocol";
 import { NO_GH, NO_HISTORY, boot, fakeAdapter, fakeGh, j, metaId, overlapReadyGh, queued, startServer, useBacklogDaemon, waitFor, waitsGh } from "./api-test-harness.ts";
+import { commentStoredIssue } from "./backlog-edit.ts";
 import { loadConfig } from "./config.ts";
 import { CONDUCTOR_PROMPT } from "./conductor-prompt.ts";
 import { questionTurn } from "./policies-harness.ts";
@@ -152,9 +153,10 @@ test("an answer in words answers the question named, with the person's words quo
   expect(d.ownerGrants()).toBe(0);
 });
 
+const PROCEEDING = ["## 判断待ち", "", "**問い**: 読み口をどちらにするか", "**選択肢**:", "- A: 今のまま", "- B: 書き換える", "**推奨**: A — 戻せる", "**進め方**: 推奨で進める — 戻せる変更"].join("\n");
+
 test("a question the work went on from is confirmed or overturned in words, and keeps them", async () => {
-  const asked = ["## 判断待ち", "", "**問い**: 読み口をどちらにするか", "**選択肢**:", "- A: 今のまま", "- B: 書き換える", "**推奨**: A — 戻せる", "**進め方**: 推奨で進める — 戻せる変更"].join("\n");
-  const d = await daemon(waitsGh({ i304: [[asked, "2026-09-25T00:00:00Z"]] }).gh);
+  const d = await daemon(waitsGh({ i304: [[PROCEEDING, "2026-09-25T00:00:00Z"]] }).gh);
   const decision = (await d.asks()).find((a) => a.proceeding)!;
   const [r] = await d.say("304 は推奨でいい", fence({ op: "answer", ask: decision.id, confirm: true }));
   expect(r).toMatchObject({ ok: true, askId: decision.id });
@@ -162,20 +164,60 @@ test("a question the work went on from is confirmed or overturned in words, and 
   expect(answers().at(-1)).toContain("> 304 は推奨でいい");
 });
 
-test("where the passkey login is on, a confirmation is its button's (it asks for the passkey again), and words do not reach it", async () => {
-  const run = async (sessionPublicKey?: string) => {
+test("where the passkey login is on, words do not reach a confirmation: the refusal brings its buttons, with what was said chosen", async () => {
+  const d = await daemon(waitsGh({ i304: [[PROCEEDING, "2026-09-25T00:00:00Z"]] }).gh);
+  const asks = await d.asks();
+  const ask = asks.find((a) => a.proceeding)!;
+  const run = async (op: object, sessionPublicKey?: string) => {
     const said: AgentEvent[] = [];
-    let read = 0;
-    const sc = { cfg: { sessionPublicKey }, judgeStop: new AbortController(), currentAsks: async () => (read++, { asks: [] }), tasks: { record: (_id: string, ev: AgentEvent) => void said.push(ev) } };
-    const found = [{ ok: true as const, op: { op: "answer" as const, ask: "proceed:ws_1#304@1", confirm: true } }];
-    await runConductOps(sc as unknown as Parameters<typeof runConductOps>[0], "task_1", { found, heard: [{ text: "推奨でいい", added: false }], ok: true });
-    return { said, read };
+    const sc = { db: { getWorkspaceBacklogSource: () => null }, cfg: { sessionPublicKey }, judgeStop: new AbortController(), currentAsks: async () => ({ asks }), submitAnswer: async () => ({ status: 409, body: { error: "届いた" } }), tasks: { record: (_id: string, ev: AgentEvent) => void said.push(ev) } };
+    await runConductOps(sc as unknown as Parameters<typeof runConductOps>[0], "task_1", { found: [{ ok: true as const, op: op as never }], heard: [{ text: "推奨でいい", added: false }], ok: true });
+    return said[0];
   };
-  const locked = await run("key");
-  expect(locked.read).toBe(0);
-  expect(locked.said).toMatchObject([{ t: "conduct.result", ok: false, text: expect.stringContaining("ボタン") }]);
-  // without that login the question is looked up as any other
-  expect((await run()).read).toBe(1);
+  const chosen = (c: string) => [{ askId: ask.id, choice: c }];
+  expect(await run({ op: "answer", ask: ask.id, confirm: true }, "key")).toMatchObject({ ok: false, text: expect.stringContaining("ボタン"), shows: chosen("A: 今のまま") });
+  expect(await run({ op: "answer", ask: ask.id, choice: "B" }, "key")).toMatchObject({ ok: false, shows: chosen("B: 書き換える") });
+  // words that overturn without naming a choice choose nothing
+  expect(await run({ op: "answer", ask: ask.id, confirm: false, text: "違う" }, "key")).toMatchObject({ ok: false, shows: [{ askId: ask.id }] });
+  expect(await run({ op: "answer", ask: "proceed:ws_none#1@1", confirm: true }, "key")).not.toHaveProperty("shows");
+  // without that login the words go on to the answer
+  expect(await run({ op: "answer", ask: ask.id, confirm: true })).toMatchObject({ ok: false, text: expect.stringContaining("届いた") });
+});
+
+test("show puts questions into the conversation, past the first ten too, and records no answer and no permission", async () => {
+  const d = await daemon(rewritten("影響: 移行が要らない", "影響: 移行が要らない — 許可: PR #1 をマージしてよい"));
+  const meta = metaId();
+  for (let i = 0; i < 10; i++) await d.stopped();
+  const mine = myTurnAsks(await d.asks());
+  const past = mine[10]!;
+  expect(past).toBeDefined();
+  const decision = mine.find((a) => a.kind === "decision")!;
+  const permitting = decision.choices.find((_, i) => decision.grants[i])!;
+  const plain = decision.choices.find((c) => c !== permitting)!;
+
+  const [r] = await d.say("出して", fence({ op: "show", items: [{ ask: past.id }, { workspaceId: meta, issue: decision.issue!.number }, { ask: decision.id, choice: choiceKey(plain) }, { workspaceId: meta, issue: decision.issue!.number }, { ask: "stop:none" }] }));
+  expect(r).toMatchObject({ op: "show", ok: true, text: expect.stringContaining("stop:none") });
+  expect(r!.shows).toEqual([{ askId: past.id }, { askId: decision.id, choice: plain }]);
+  // a choice that permits, or that the question does not have, is not shown as chosen
+  const [p] = await d.say("それ", fence({ op: "show", items: [{ ask: decision.id, choice: choiceKey(permitting) }] }));
+  expect(p!.shows).toEqual([{ askId: decision.id }]);
+  const [n] = await d.say("Z", fence({ op: "show", items: [{ ask: decision.id, choice: "Z" }] }));
+  expect(n).toMatchObject({ ok: true, shows: [{ askId: decision.id }], text: expect.stringContaining("「Z」") });
+  const [none] = await d.say("無い", fence({ op: "show", items: [{ workspaceId: meta, issue: 999999 }] }));
+  expect(none).toMatchObject({ ok: false, text: expect.stringContaining("#999999") });
+  expect(none).not.toHaveProperty("shows");
+
+  for (const id of [past.id, decision.id]) expect((await open(d, id))?.state).toBe("open");
+  expect(answers()).toEqual([]);
+  expect(d.core.db.sqlite.query("SELECT count(*) AS n FROM task_grants").get()).toEqual({ n: 0 });
+
+  // a patrol's proposal shows nothing
+  const conductor = d.conductor().id;
+  d.core.tasks.record(conductor, { t: "conduct.patrol", morning: false, text: "x", proposals: [{ op: "show", items: [{ ask: past.id }] }] });
+  const seq = d.core.db.listEvents(conductor).at(-1)!.seq;
+  const pressed = await j(await d.screen("/api/conductor/proposals", { seq, index: 0 }));
+  expect(pressed).toMatchObject({ op: "show", ok: false, text: expect.stringContaining("見回り") });
+  expect(pressed).not.toHaveProperty("shows");
 });
 
 test("words never answer a tool approval, a question with a permission, a change of settings or a batch, and record no permission", async () => {
@@ -783,4 +825,29 @@ test("a way of telling is added once, at most twenty, for a workspace there is, 
   expect(more.map((r) => r.ok)).toEqual([...Array(17).fill(true), false]);
   expect(more.at(-1)!.text).toContain("20 件");
   expect(await rules()).toHaveLength(20);
+});
+
+test("a withdrawn question is not the person's to answer in the conversation: it is off the list of the situation and its answer is refused", async () => {
+  const d = await daemon();
+  const source = d.core.db.getWorkspaceBacklogSource(metaId())!;
+  const at = Date.now() - 60_000;
+  commentStoredIssue(d.core.db, source, 304, ["## 判断待ち", "", "**問い**: 取り下げる問い", "**選択肢**:", "- A: 今のまま", "- B: 書き換える", "**推奨**: A — 戻せる", "**進め方**: 推奨で進める — 戻せる変更"].join("\n"), at);
+  const ask = (await d.asks()).find((a) => a.proceeding && a.question === "取り下げる問い")!;
+  expect(ask).toMatchObject({ state: "open", needs: "person" });
+  await d.say("状況は", "はい", 0);
+  expect(given(d)).toContain("取り下げる問い");
+  commentStoredIssue(d.core.db, source, 304, `## 判断待ちの取り下げ\n計画を直した — 問い ${new Date(at).toISOString()}`);
+  const [r] = await d.say("304 は A", fence({ op: "answer", ask: ask.id, confirm: true }));
+  expect(r).toMatchObject({ op: "answer", ok: false });
+  expect(r!.text).toContain("この問いは取り下げられました");
+  // with the passkey login on too: a button that is gone is not what the person is sent to
+  const said: AgentEvent[] = [];
+  const sc = { db: d.core.db, cfg: { sessionPublicKey: "key" }, judgeStop: new AbortController(), tasks: { record: (_id: string, ev: AgentEvent) => void said.push(ev) } };
+  await runConductOps(sc as unknown as Parameters<typeof runConductOps>[0], "task_1", { found: [{ ok: true, op: { op: "answer", ask: ask.id, confirm: true } }], heard: [{ text: "推奨でいい", added: false }], ok: true });
+  expect(said).toMatchObject([{ t: "conduct.result", ok: false, text: expect.stringContaining("この問いは取り下げられました") }]);
+  expect(answers().filter((b) => b.startsWith("## 回答"))).toEqual([]);
+  expect((await d.asks()).some((a) => a.question === "取り下げる問い" && a.state === "open")).toBe(false);
+  await d.say("今の状況は", "はい", 0);
+  expect(given(d)).toContain("利用者の番の問い: ");
+  expect(given(d)).not.toContain("取り下げる問い");
 });
