@@ -508,4 +508,9 @@ export const task = msgs({
   machineTagTitle: { ja: "{machine} で動いた Task（ここでは読むだけ）", en: "A Task that ran on {machine} (read only here)" },
   placeholderMachine: { ja: "{machine} で動いた Task です（ここでは読むだけ）", en: "A Task that ran on {machine} (read only here)" },
   uplinkSkipped: { ja: "{machine} の記録を取り込めていません: {machine} の DB の版 {theirs} が、このインスタンスの版 {ours} より新しいためです。このインスタンスを更新すると取り込みます", en: "Records from {machine} are not taken in: the database of {machine} (level {theirs}) is newer than this instance's ({ours}). Updating this instance takes them in" },
+
+  // UnrecordedAsks.tsx: Issues' questions a reply in the conversation spoke of
+  unrecordedHead: { ja: "次の {count} 問には、まだ答えが記録されていません", en: "No answer is recorded yet for the questions below ({count})" },
+  unrecordedWhy: { ja: "この会話に書いた答えは Task に届いただけです。ここで押すと記録されます。", en: "What you wrote here only reached the Task. Press a button below to record the answer." },
+  unrecordedDone: { ja: "{ref}「{question}」に記録しました: {answer}", en: "Recorded on {ref} \"{question}\": {answer}" },
 });

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { LedgerBilling, LedgerModelRow } from "@switchboard/protocol";
-import { billingChoices, billingLabel, billingRows, costMark, ledgerReadKey, modelRowKey, rowsFor } from "./ledgerBilling.ts";
+import type { LedgerBilling, LedgerModelRow, LedgerSummary } from "@switchboard/protocol";
+import { billingChoices, billingLabel, billingRows, costMark, ledgerReadKey, machineRows, modelRowKey, rowsFor } from "./ledgerBilling.ts";
 
 const row = (billing: LedgerBilling, model = "claude-opus-5-5", costUsd = 1): LedgerModelRow => ({ runner: "claude", model, billing, tasks: 1, tokens: 10, costUsd, billedUsd: 0, unpriced: false, estimated: false });
 
@@ -44,4 +44,17 @@ test("modelRowKey: an estimated row and another row with no model, same runner a
   const unknown = { ...row("subscription"), runner: "codex" as const, model: null };
   expect(modelRowKey({ ...unknown, estimated: true })).not.toBe(modelRowKey(unknown));
   expect(modelRowKey(row("api"))).toBe("claude-claude-opus-5-5-api");
+});
+
+const spend = (machine: string | null, billing: LedgerBilling, today: number, week: number, billedToday = 0, billedWeek = 0): LedgerSummary["byMachine"][number] => ({ machine, billing, todayUsd: today, weekUsd: week, billedTodayUsd: billedToday, billedWeekUsd: billedWeek });
+
+test("machineRows: one row per machine, of every kind for すべて and of the picked kind only; a machine with none of it stays at 0", () => {
+  const rows = [spend(null, "bedrock", 2, 4, 2, 4), spend(null, "claude.ai", 1, 8), spend("pc", "claude.ai", 2, 16)];
+  const sum = (machine: string | null, todayUsd: number, weekUsd: number, billedTodayUsd = 0, billedWeekUsd = 0) => ({ machine, todayUsd, weekUsd, billedTodayUsd, billedWeekUsd });
+  expect(machineRows(rows, "")).toEqual([sum(null, 3, 12, 2, 4), sum("pc", 2, 16)]);
+  expect(machineRows(rows, "claude.ai")).toEqual([sum(null, 1, 8), sum("pc", 2, 16)]);
+  expect(machineRows(rows, "bedrock")).toEqual([sum(null, 2, 4, 2, 4), sum("pc", 0, 0)]);
+  // two kinds on one machine are still one machine (the screen lists machines only from two up)
+  expect(machineRows(rows.slice(0, 2), "")).toHaveLength(1);
+  expect(machineRows([], "")).toEqual([]);
 });

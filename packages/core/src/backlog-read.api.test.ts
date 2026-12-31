@@ -15,6 +15,7 @@ import { mockupTaskOf, stageOf } from "./backlog-item.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { storedIssueHeads, readStoredIssue } from "./backlog-stored.ts";
 import { answerStoredDecision, editStoredIssue } from "./backlog-edit.ts";
+import { currentAsks } from "./server/asks.ts";
 import { FAKE_ORIGIN, backlogNextSchedule, boot, closeTried, decisions, detailOf, fakeGh, fixtureStage, holdingClaude, metaId, overlapReadyGh, pages, patch, raw, refreshed, runSchedule, start, startedTasks, useBacklogDaemon } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
@@ -782,4 +783,38 @@ test("GET /api/backlog/:number?page=1: a closed PBI's judgement is its run time 
   expect(await judgementOf(426)).toMatchObject({ kind: "judged", implementMs: 360 * MIN_MS, p50: 45 * MIN_MS, outlier: true, count: 6, days: 45 });
   expect(await judgementOf(421)).toMatchObject({ kind: "judged", implementMs: 20 * MIN_MS, outlier: false });
   expect(await judgementOf(304)).toBeNull(); // open
+});
+
+test("GET /api/backlog and /api/asks: the next read has a stage Task's start and end, and an answer", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  const active = async () => ((await (await fetch(`${base}/api/backlog`)).json()) as Backlog).items.find((i) => i.number === 304)!.activeTaskId;
+  expect(await active()).toBeNull();
+  const task = await (await start(base, 304, { action: "complete" })).json() as Task;
+  expect(await active()).toBe(task.id);
+  core!.db.updateTask(task.id, { status: "error" });
+  expect(await active()).toBeNull();
+
+  const open = async () => ((await (await fetch(`${base}/api/asks`)).json()) as { asks: Array<{ kind: string; state: string; issue?: { number: number } | null }> }).asks.filter((a) => a.kind === "decision" && a.issue?.number === 306 && a.state === "open").length;
+  expect(await open()).toBe(1);
+  expect((await fetch(`${base}/api/backlog/306/answer`, { method: "POST", headers: { origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ workspaceId: metaId(), text: "B で" }) })).status).toBe(202);
+  expect(await open()).toBe(0);
+});
+
+test("the read of the questions lets a waiting request in between the list and the questions", async () => {
+  let ran = false;
+  let inBetween: boolean | null = null;
+  const sc = {
+    readBacklog: async () => {
+      setTimeout(() => (ran = true), 0);
+      return { fetchedAt: 0, items: [], errors: [], changes: [], syncs: [] };
+    },
+    db: new Proxy({}, { get: () => () => [] }),
+    // the first thing the questions ask after the list
+    policyEnv: () => {
+      inBetween = ran;
+      throw new Error("seen enough");
+    },
+  } as unknown as Parameters<typeof currentAsks>[0];
+  await expect(currentAsks(sc)).rejects.toThrow("seen enough");
+  expect(inBetween!).toBe(true);
 });

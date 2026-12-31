@@ -13,15 +13,17 @@ import { mcpHintLabel, summarize } from "../approvals.ts";
 import { t } from "../i18n.ts";
 import { panels as m } from "../i18n/panels.ts";
 import { home as hm } from "../i18n/home.ts";
-import { stallRows } from "../queueStall.ts";
+import { stallAskOf, stallRows } from "../queueStall.ts";
 import { WorkspaceTag } from "./ui.tsx";
 import { ReplyGrantHeads, SaidLines, useCardGrantHeads, useSaidLines } from "./GrantHeads.tsx";
 import { AwsLoginBox } from "./AwsLoginBox.tsx";
+import { AskBackground, AskWhy } from "./AskContext.tsx";
 import { runnerLabel } from "../runners.ts";
 import { asksInScope, stallOutsideScope, type Scope } from "../scope.ts";
 import { task as tm } from "../i18n/task.ts";
+import { TIER_LABEL, TIER_NOTE, tierSections } from "../askTier.ts";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
-import { grantHeadLine, headsBeside, headsOfGrant, askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, repliesToTask, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenLink, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
+import { grantHeadLine, headsBeside, headsOfGrant, askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, shownWhy, repliesToTask, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenLink, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
 
 /** The 「次回も使う」 form of a card: the range, target, conditions and expiry, and what would be saved. */
 function PolicyDetails(props: { ask: Ask; busy: boolean; form: PolicyForm; setForm: Dispatch<SetStateAction<PolicyForm | null>>; policy: PolicyInput | undefined; answerText: string }) {
@@ -174,7 +176,7 @@ export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAn
 function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => void; compact?: boolean; from: string | null }) {
   const { ask: x, busy, compact, from } = props;
   const [text, setText] = useState("");
-  // compact (Home's row): no 「次回も使う」 form (nor its note), and no choice's impact line or 保留's under its button
+  // compact (Home's row): no 「次回も使う」 form (nor its note), and no line under 保留's button
   const [form, setForm] = useState<PolicyForm | null>(() => (compact ? null : initialPolicyForm(x)));
   const policy = policyInput(form);
   const answer = (a: AskAnswer, seen?: GrantHead[]) => props.onAnswer(a, a.kind === "hold" || a.kind === "deny" || a.kind === "confirm" ? undefined : policy, seen);
@@ -202,12 +204,12 @@ function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer
       {/* a grant's note (not saved as a policy) is the API's refusal only: the card is as its mockup */}
       {x.policy.note && !form && !compact && !x.grant && !x.grants.some(Boolean) && <div className="hint ask-policy-note">{x.policy.note}</div>}
       {buttons.length > 0 && (
-        <div className="ask-buttons">
+        <div className={buttons.some((b) => b.sub && (b.answer.kind === "choice" || b.answer.kind === "confirm")) ? "ask-buttons has-impact" : "ask-buttons"}>
           {buttons.map((b) => (
             <div key={b.label} className="ask-button">
               <button className={b.primary ? "pri" : undefined} disabled={busy} onClick={() => answer(b.answer)}>
                 {b.label}
-                {b.sub && !(compact && (b.answer.kind === "choice" || b.answer.kind === "hold")) && <span className="ask-button-sub">{b.sub}</span>}
+                {b.sub && !(compact && b.answer.kind === "hold") && <span className="ask-button-sub">{b.sub}</span>}
               </button>
               {b.grant && <div className="ask-grant">{t(m.grant, { grant: b.grant })}</div>}
               {b.grant && <GrantHeadLines heads={headsOfGrant(x.grantHeads, b.grant)} />}
@@ -215,6 +217,7 @@ function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer
           ))}
         </div>
       )}
+      <AskWhy why={shownWhy(x)} />
       {/* a wait's answer is not sent to its Task: its two buttons say what they do */}
       {(takesText || confirm || buttons.some((b) => b.answer.kind !== "dismiss")) && !(reply && buttons.length === 0) && !waitChoices(x) && (
         <div className="hint ask-answer-route">
@@ -255,7 +258,7 @@ function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "sto
       <div className="ask-tags">
         <span className={`badge ask-kind ask-kind-${x.kind}`}>{KIND_LABEL[x.kind]}</span>
         <span className={`badge ask-state ask-state-${state}`}>{STATE_LABEL[state]}</span>
-        {isQuick(x) && <span className="badge ask-quick">{t(m.quick)}</span>}
+        {x.tier && (x.state === "open" || x.state === "held") && <span className={`badge tier-mark tier-${x.tier}`}>{TIER_LABEL[x.tier]}</span>}
         {waitersLine(x) && <span className="badge ask-unblocks">{waitersLine(x)}</span>}
       </div>
       {x.unblocks.length + x.waiting.length > 0 && (
@@ -278,6 +281,7 @@ function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "sto
         </div>
       )}
       {/* a live approval's own head says what it asks; a long question shows its first lines, 全文 opens it */}
+      {!live && <AskBackground text={x.background} />}
       {parts.question && !live && <AskQuestion text={parts.question} />}
       {/* a stop, and a wait past its limit, have no question: the reason is what is read first */}
       {(x.kind === "stop" || x.kind === "wait") && x.needs === "person" && x.reason && (x.state === "open" || x.state === "held") && !live && <div className="ask-question ask-stop-reason">{x.reason}</div>}
@@ -453,8 +457,8 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
   // the cards answered here, by the id they were shown with, and the one being sent
   const [answered, setAnswered] = useState<Map<string, Answered>>(new Map());
   const [sending, setSending] = useState<string | null>(null);
-  // the person's narrowed to the ones answered with one press; only while the screen is open
-  const [quickOnly, setQuickOnly] = useState(false);
+  // the person's narrowed to the heading of what can be answered now; only while the screen is open
+  const [nowOnly, setNowOnly] = useState(false);
   // the rows opened, by row key; only while the screen is open, and a list read again does not close one
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // the questions answered here, each with the ids the list already had answered for it then: the answer's result stays in
@@ -610,7 +614,7 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
   // one that went on by its recommendation was never the person's: answered here, it goes where the list has it
   const stays = (a: Ask) => { const was = answered.get(a.id); return a.kind !== "approval" && !a.proceeding && (!!was && !was.changed || answeredInRow(a, answeredRows)); };
   // 待機中 is what Home lists under it (`waitingRows`): the Tasks that wait, and the question rows whose Task is not one of them
-  const waitRows = waitingRows(props.tasks, props.stopMarks, all, Date.now());
+  const waitRows = waitingRows(props.tasks, props.stopMarks, all, Date.now(), { stall: stallAskOf(all), batches });
   const visibleIds = new Set(visible.map((a) => a.id));
   const waitTasksShown = waitRows.tasks.filter((w) => narrowed === null || (w.task.workspaceId ?? "") === narrowed);
   const waitAskRowsShown = waitRows.asks.filter((r) => r.asks.some((a) => visibleIds.has(a.id)));
@@ -623,22 +627,28 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
   const personAsks = visible.filter((a) => stays(a) || personBase?.asks.includes(a)).map(cardOf);
   const person = personAsks.length > 0 ? { key: "person" as const, label: personBase?.label ?? t(tm.groupPerson), asks: personAsks } : null;
   const scoped = [...(person ? [person] : []), ...others.filter((g) => g.key !== "person")];
-  const toolApprovals = personAsks.filter((a) => a.kind === "approval" && (!quickOnly || isQuick(a)));
-  // the waits past their limit that are answered here: a heading per kind of wait, out of the rows (none of them is すぐ答えられる)
-  const waits = waitGroups(personAsks);
-  const inWaits = new Set(waits.flatMap((g) => g.asks.map((a) => a.id)));
-  const waitsShown = quickOnly ? [] : waits;
-  const waitCount = waitsShown.reduce((n, g) => n + g.asks.length, 0);
+  // the waits past their limit that are answered here: a heading per kind of wait, out of the rows
+  const waits = waitGroups(personAsks).flatMap((g) => g.asks);
+  const inWaits = new Set(waits.map((a) => a.id));
+  const tiers = tierSections({
+    approvals: personAsks.filter((a) => a.kind === "approval"),
+    sections: workspaceSections(personAsks.filter((a) => a.kind !== "approval" && !inWaits.has(a.id))).map((s) => ({ ...s, rows: askRows(s.asks) })),
+    waits,
+  }, answeredRows);
+  // narrowed, a row answered here that went to another heading with what is left of it still shows what the answer did
+  const answeredOnly = (s: (typeof tiers)[number]) => {
+    const sections = s.sections.map((w) => ({ ...w, rows: w.rows.filter((r) => r.asks.some(stays)) })).filter((w) => w.rows.length > 0);
+    return sections.length === 0 ? [] : [{ ...s, approvals: [], waits: [], sections, open: sections.reduce((n, w) => n + w.rows.filter((r) => r.open).length, 0) }];
+  };
+  const tiersShown = nowOnly ? tiers.flatMap((s) => (s.tier === "now" ? [s] : answeredOnly(s))) : tiers;
+  // the button's count is its heading's, with the live approvals not in the list yet
+  const nowCount = (tiers.find((s) => s.tier === "now")?.open ?? 0) + unlisted.length;
+  const waitsShown = tiersShown.flatMap((s) => s.waits);
   // a failure whose question is no longer under a heading (it changed, or left the list) is still said
-  const waitFailedGone = waitFailed.filter((f) => !waitsShown.some((g) => g.asks.some((a) => a.id === f.id)));
-  const personSections = workspaceSections(personAsks.filter((a) => a.kind !== "approval" && !inWaits.has(a.id)))
-    .map((s) => { const rows = askRows(s.asks); const quickKeys = new Set(quickRows(rows).map((r) => r.key)); return { ...s, rows: rows.filter((r) => !quickOnly || quickKeys.has(r.key) || r.asks.some(stays)) }; })
-    .filter((s) => s.rows.length > 0);
-  const quick = quickRows(askRows(personAsks)).length + personAsks.filter((a) => a.kind === "approval" && isQuick(a)).length + unlisted.length;
-  const personShown = toolApprovals.length + personSections.reduce((n, s) => n + s.rows.length, 0) + waitCount + waitFailedGone.length;
+  const waitFailedGone = waitFailed.filter((f) => !waitsShown.some((a) => a.id === f.id));
+  const personShown = tiersShown.reduce((n, s) => n + s.approvals.length + s.sections.reduce((k, w) => k + w.rows.length, 0) + s.waits.length, waitFailedGone.length);
   // the group's heading counts as the screen's does: the rows still open, and the tool approvals still open
-  const isOpenAsk = (a: Ask) => a.state === "open" || a.state === "held";
-  const personOpen = toolApprovals.filter(isOpenAsk).length + personSections.reduce((n, s) => n + s.rows.filter((r) => r.open).length, 0) + waitCount;
+  const personOpen = tiersShown.reduce((n, s) => n + s.open, 0);
   // the live approvals not in the list yet have no Workspace: shown (and counted) whatever the filter
   const open = (narrowed === null ? needsCount(all) : (chips.find((c) => c.key === narrowed)?.count ?? 0)) + unlisted.length;
   const toggle = (key: string) => setExpanded((s) => { const n = new Set(s); if (!n.delete(key)) n.add(key); return n; });
@@ -654,10 +664,10 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
           <span className="ask-row-title">{r.title.text}</span>
           {r.lead && <span className="ask-row-lead">{r.lead}</span>}
           <span className="ask-tags">
+            {r.tier && <span className={`badge tier-mark tier-${r.tier}`}>{TIER_LABEL[r.tier]}</span>}
             {r.kinds.map((k) => (
               <span key={k} className={`badge ask-kind ask-kind-${k}`}>{KIND_LABEL[k]}</span>
             ))}
-            {r.quick && <span className="badge ask-quick">{t(m.quick)}</span>}
             {waitersLine(r) && <span className="badge ask-unblocks">{waitersLine(r)}</span>}
           </span>
         </button>
@@ -685,20 +695,20 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
         <div className="ask-filters">
           {/* the one toggle: it narrows on top of the header's scope */}
           {(chips.length > 0 || unlisted.length > 0) && (
-            <div className="ask-quick-row">
-              <button className={quickOnly ? "pri" : undefined} aria-pressed={quickOnly} onClick={() => setQuickOnly((q) => !q)}>
-                {t(m.quick)} {quick}
+            <div className="ask-now-row">
+              <button className={nowOnly ? "pri" : undefined} aria-pressed={nowOnly} onClick={() => setNowOnly((q) => !q)}>
+                {TIER_LABEL.now} {nowCount}
               </button>
             </div>
           )}
         </div>
-        {quickOnly && unlisted.length === 0 && personShown === 0 && <div className="hint ask-quick-none">{t(m.quickNone)}</div>}
+        {nowOnly && unlisted.length === 0 && !stall && personShown === 0 && <div className="hint ask-now-none">{t(m.nowNone)}</div>}
         {failed && <div className="hint warn ask-failed">{list ? t(m.failedStale) : t(m.failedNone)}{t(m.failedRetry)}</div>}
         {!list && !failed && <div className="muted">{t(m.loading)}</div>}
         {list && list.asks.length === 0 && <div className="muted">{t(m.noAsks)}</div>}
       </section>
-      {/* the stalled queue's notice, which the scope leaves out, so what Home's card sends here is here; not counted, and not one-press */}
-      {stall && !quickOnly && card(stall, true)}
+      {/* the stalled queue's notice, which the scope leaves out, so what Home's card sends here is here; not counted, and answerable now, so the toggle keeps it */}
+      {stall && card(stall, true)}
       {batches.map((b) => (
         <BatchCard key={b.id} batch={b} onOpenTask={props.onOpenTask} onError={props.onError} onDone={load} />
       ))}
@@ -707,7 +717,7 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
           <div className="ask-tags">
             <span className="badge ask-kind ask-kind-approval">{KIND_LABEL.approval}</span>
             <span className="badge ask-state ask-state-open">{STATE_LABEL.open}</span>
-            <span className="badge ask-quick">{t(m.quick)}</span>
+            <span className="badge tier-mark tier-now">{TIER_LABEL.now}</span>
           </div>
           {approvalHead(a)}
         </section>
@@ -719,17 +729,25 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
         if (isPerson && personShown === 0) return null;
         const body = isPerson ? (
           <>
-            {/* an approval the live list does not have yet has no Task heading of its own: the link leads to its Task */}
-            {toolApprovals.map((x) => (live(x) ? card(x, true) : <div key={x.id}>{card(x, true)}<AskLinks asks={[x]} onOpenTask={props.onOpenTask} /></div>))}
-            {personSections.map((ws) => (
-              <div key={ws.key} className="ask-workspace" data-workspace={ws.key}>
-                <h6 className="ask-workspace-head">
-                  {ws.name} <span className="hint">{ws.rows.filter((r) => r.open).length}</span>
-                </h6>
-                {ws.rows.map(rowView)}
+            {tiersShown.map((tier) => (
+              <div key={tier.tier} className={`ask-tier ask-tier-${tier.tier}`} data-tier={tier.tier}>
+                <h5 className="ask-tier-head">
+                  {TIER_LABEL[tier.tier]} <span className="hint">{tier.open}</span>
+                </h5>
+                <div className="hint ask-tier-note">{TIER_NOTE[tier.tier]}</div>
+                {/* an approval the live list does not have yet has no Task heading of its own: the link leads to its Task */}
+                {tier.approvals.map((x) => (live(x) ? card(x, true) : <div key={x.id}>{card(x, true)}<AskLinks asks={[x]} onOpenTask={props.onOpenTask} /></div>))}
+                {tier.sections.map((ws) => (
+                  <div key={ws.key} className="ask-workspace" data-workspace={ws.key}>
+                    <h6 className="ask-workspace-head">
+                      {ws.name} <span className="hint">{ws.rows.filter((r) => r.open).length}</span>
+                    </h6>
+                    {ws.rows.map(rowView)}
+                  </div>
+                ))}
+                <WaitGroups groups={waitGroups(tier.waits)} busy={anySending} failures={waitFailed} answered={waitAnswered} card={(x) => card(x, true)} onAnswerAll={answerWaits} onOpenTask={props.onOpenTask} />
               </div>
             ))}
-            <WaitGroups groups={waitsShown} busy={anySending} failures={waitFailed} answered={waitAnswered} card={(x) => card(x, true)} onAnswerAll={answerWaits} onOpenTask={props.onOpenTask} />
             {waitFailedGone.map((f) => (
               <div key={f.id} className="hint warn ask-wait-failed">
                 {f.text}

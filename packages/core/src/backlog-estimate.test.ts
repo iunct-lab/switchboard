@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { estimateOf, estimatesOf, judgeOf, profileDiffs, spBaselines, withinShar
 import { Db, abortOrphanedTasks } from "./db.ts";
 import { bundledIssues, implementTasksOf, implementTimes, turnTimes, turnTimesSql } from "./db/issue-work.ts";
 import { delegatedNote, taskModelSkippedNote } from "./evals.ts";
+import { commitEventsArchive, prepareEventsArchive } from "./events-archive.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -120,10 +121,71 @@ test("turnTimes counts a turn the daemon's death cut up to its last event, not t
   expect(turnTimes(db.sqlite, ["t5"]).get("t5")).toEqual({ runMs: 10 * MIN, turns: 1, openSince: null });
 });
 
-test("turnTimes' query reads the events_session partial index", () => {
+test("turnTimes answers as a newly opened database does after each change of a Task's turns and after its conversation is archived", async () => {
+  const same = () => {
+    const fresh = new Db(join(dir, "switchboard.db"));
+    try {
+      const now = turnTimes(db.sqlite, ["t6"]).get("t6");
+      expect(now).toEqual(turnTimes(fresh.sqlite, ["t6"]).get("t6")!);
+      return now;
+    } finally {
+      fresh.close();
+    }
+  };
+  const delta = { t: "message.delta", role: "assistant", text: "a", messageId: "m1" } as unknown as AgentEvent;
+  addTask("t6");
+  db.appendEventAt("t6", start(), 1_000);
+  db.appendEventAt("t6", end(), 2_000);
+  expect(same()).toEqual({ runMs: 1_000, turns: 1, openSince: null });
+  db.appendEventAt("t6", start(), 10_000);
+  expect(same()).toEqual({ runMs: 1_000, turns: 1, openSince: 10_000 });
+  db.appendEventAt("t6", end(), 13_000);
+  expect(same()).toEqual({ runMs: 4_000, turns: 2, openSince: null });
+  db.appendEventAt("t6", start(), 20_000);
+  db.appendEventAt("t6", delta, 21_000);
+  db.appendEventAt("t6", delta, 25_000);
+  expect(same()).toEqual({ runMs: 4_000, turns: 2, openSince: 20_000 });
+  db.appendEventAt("t6", { t: "session.end", status: "aborted", summary: "x" } as unknown as AgentEvent, 90_000);
+  expect(same()).toEqual({ runMs: 9_000, turns: 3, openSince: null });
+  // the archive drops the second delta, which the aborted turn ran up to; no turn starts or ends
+  const out = join(dir, "archive");
+  await prepareEventsArchive(db.sqlite, out, { days: 0 });
+  expect(commitEventsArchive(db.sqlite, out, new Map([["t6", "key"]]))).toEqual(["t6"]);
+  expect(same()).toEqual({ runMs: 5_000, turns: 3, openSince: null });
+});
+
+test("turnTimes counts again only the Tasks whose turns grew, and what a caller writes on its answer is not kept", () => {
+  db.appendEventAt("kept", start(), 1_000);
+  db.appendEventAt("kept", end(), 2_000);
+  db.appendEventAt("grown", start(), 1_000);
+  turnTimes(db.sqlite, ["kept", "grown"]).get("kept")!.runMs = 999;
+  db.appendEventAt("grown", end(), 4_000);
+  const spy = spyOn(db.sqlite, "query");
+  try {
+    const times = turnTimes(db.sqlite, ["kept", "grown"]);
+    expect(times.get("kept")).toEqual({ runMs: 1_000, turns: 1, openSince: null });
+    expect(times.get("grown")).toEqual({ runMs: 3_000, turns: 1, openSince: null });
+    expect(spy.mock.calls.map((c) => String(c[0])).filter((sql) => sql.includes("LEAD("))).toEqual([turnTimesSql(1)]);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("both of turnTimes' queries, the last seqs and the turns, read the events_session partial index", () => {
   db.appendEventAt("t1", start(), 1_000);
-  const plan = db.sqlite.query(`EXPLAIN QUERY PLAN ${turnTimesSql(2)}`).all("t1", "t2") as Array<{ detail: string }>;
-  expect(plan.map((p) => p.detail).join("\n")).toContain("USING INDEX events_session");
+  const spy = spyOn(db.sqlite, "query");
+  let sqls: string[];
+  try {
+    turnTimes(db.sqlite, ["t1"]);
+    sqls = spy.mock.calls.map((c) => String(c[0])).filter((sql) => sql.includes("MAX(seq)") || sql === turnTimesSql(1));
+  } finally {
+    spy.mockRestore();
+  }
+  expect(sqls).toHaveLength(2);
+  for (const sql of sqls) {
+    const plan = db.sqlite.query(`EXPLAIN QUERY PLAN ${sql}`).all("t1") as Array<{ detail: string }>;
+    expect(plan.map((p) => p.detail).join("\n")).toContain("USING INDEX events_session");
+  }
 });
 
 test("implementTimes sums the implementation and the split of one PBI in one workspace, and leaves the bundle and other workspaces out", () => {

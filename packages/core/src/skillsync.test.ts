@@ -913,7 +913,9 @@ describe("the kit's skills as a Task reads them", () => {
     // it is corrected without asking; neither can sit behind a condition, and both were already written as short as they read.
     // Raised to 180_850 (+350 bytes over 180_500; the copy measures 180,810): issue-workflow says how a question that needs no answer any more
     // is taken back (the heading, the mark that names it, the label); a line that repeated another rule of the same skill came out for it.
-    expect(bytes).toBeLessThanOrEqual(180_850);
+    // Raised to 180_950 (+100 bytes over 180_850; the copy measures 180,927): issue-workflow says that a choice that changes what is public
+    // always carries a permission sentence, which is what keeps words in a conversation from answering it.
+    expect(bytes).toBeLessThanOrEqual(180_950);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

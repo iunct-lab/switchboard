@@ -178,13 +178,13 @@ describe("要約を作る入口", () => {
     say("tk_a");
     db.appendEvent("tk_a", { t: "session.end", status: "ok", summary: "終わり" });
     db.appendEvent("tk_a", { t: "status", text: "idle" });
-    const { sc } = context((async (i: { turnEnded: boolean }) => ({ ...SUMMARY("A"), ask: i.turnEnded ? { question: "進めますか", choices: ["はい"] } : null, runner: "codex", model: "m" })) as unknown as Fake);
+    const { sc } = context((async (i: { turnEnded: boolean }) => ({ ...SUMMARY("A"), ...(i.turnEnded ? { ask: { question: "進めますか", choices: ["はい"] } } : {}), runner: "codex", model: "m" })) as unknown as Fake);
     await sc.summarizeNow("tk_a");
     expect(db.taskSummary("tk_a")?.summary?.ask).toEqual({ question: "進めますか", choices: ["はい"] });
     // a new turn's record after the end: the record no longer ends at a turn's end
     db.appendEvent("tk_a", { t: "message.delta", role: "user", text: "続けて" });
     await sc.summarizeNow("tk_a");
-    expect(db.taskSummary("tk_a")?.summary?.ask).toBeNull();
+    expect(db.taskSummary("tk_a")?.summary?.ask).toBeUndefined();
   });
 
   test("上限が小さすぎて行が入らないだけなら、読んでいない会話で seq を進めない", async () => {

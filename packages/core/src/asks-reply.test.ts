@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Ask, Task } from "@switchboard/protocol";
 import { asksFromTasks } from "./asks.ts";
+import { parseSummary } from "./task-summary.ts";
 import { replyAsks } from "./asks-reply.ts";
 
 const NOW = Date.parse("2026-12-05T03:00:00Z");
@@ -63,5 +64,30 @@ describe("replyAsks: a Task that needs the person and has no question of its own
     const d = task({ id: "d" });
     const lines = run([a, b, c, d], [], (t) => (t.id === "d" ? null : "series-1"));
     expect(lines.map((l) => l.task!.id).sort()).toEqual(["b", "d"]);
+  });
+});
+
+describe("the background and recommendation read from the last reply", () => {
+  // what the summary's model answered, read as the daemon reads it
+  const read = (choices: string[], choice: string) => parseSummary(JSON.stringify({ now: "待ち", ask: { question: "どうするか", choices, background: "配布の形を決めると次に進む", recommendation: { choice, why: "手戻りが少ない" } } })).ask!;
+  const line = (ask: ReturnType<typeof read>) => replyAsks({ tasks: [task()], asks: [], markKey: () => null, lastReply: () => null, workspaceName: () => "ws", summaryAsk: () => ask })[0]!;
+  const stopped = (ask: ReturnType<typeof read>) => asksFromTasks({ approvals: [], tasks: [task()], lastTurnQuestions: () => null, permissionEvents: () => [], workspaceName: () => "ws", now: NOW, summaryAsk: () => ask, stops: () => [{ id: "s1", key: "k", work: { workspaceId: null, issue: null, taskId: "tk_r" }, op: "o", target: "t", reason: "input", evidence: "e", safety: "unknown", count: 1, state: "waiting", firstAt: NOW, lastAt: NOW, contentAt: NOW, lastAnswer: null, answered: false, grant: null, conditions: [], actions: [], changes: [], unchanged: false, next: "decide" }] }).find((a) => a.kind === "stop")!;
+
+  test("a recommendation among the choices is on the reply line and on a stop, with the background", () => {
+    const want = { background: "配布の形を決めると次に進む", recommendation: { choice: "A: まとめる", why: "手戻りが少ない" } };
+    expect(line(read(["A: まとめる", "B: 分ける"], "A: まとめる"))).toMatchObject(want);
+    expect(stopped(read(["A: まとめる", "B: 分ける"], "A"))).toMatchObject(want);
+  });
+
+  test("a choice in the form of a grant is no recommendation either", () => {
+    for (const grant of ["A: 登録する — 許可: 定期実行 x の登録だけ許可します", "デプロイすることを許可します"]) {
+      const ask = read([grant, "B: やめる"], grant);
+      expect(line(ask)).toMatchObject({ choices: ["B: やめる"], recommendation: null, background: "配布の形を決めると次に進む" });
+      expect(stopped(ask)).toMatchObject({ choices: ["B: やめる"], recommendation: null });
+    }
+  });
+
+  test("without them the line has no background and no recommendation", () => {
+    expect(line({ question: "どうするか", choices: ["はい"] })).toMatchObject({ background: null, recommendation: null });
   });
 });

@@ -299,7 +299,8 @@ export interface ServerContext {
   readonly releasedOf: (sha: string) => Promise<boolean | null>;
   /** Resume the stops whose wait is over without an import or a job saying so (a date that passed, a promotion the running version contains). */
   readonly resumeDueWaits: (now?: number) => Promise<string[]>;
-  promotionAsking: { asking: Promise<string | null>; report: boolean } | null;
+  /** The ask of the newest tag under way. `whenIdle`: `promoteWhenIdle` already waits for it. */
+  promotionAsking: { asking: Promise<string | null>; report: boolean; whenIdle?: boolean } | null;
   readonly askPromotion: (by: "check" | "backlog-next" | "idle") => Promise<string | null>;
   readonly promoteWhenIdle: () => void;
   readonly itemsToAdvance: (ws: Workspace, say: (line: string) => void) => Promise<BacklogItem[]>;

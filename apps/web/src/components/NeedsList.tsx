@@ -3,6 +3,7 @@ import type { Ask, AskAnswer, AskAnswerResult, GrantHead, PendingApproval, TaskS
 import { IssueLink } from "./BacklogOwner.tsx";
 import { api } from "../api/index.ts";
 import { mcpHintLabel, summarize } from "../approvals.ts";
+import { TIER_LABEL, tierOfRow } from "../askTier.ts";
 import { alwaysShown, askTaskId, answerButtons, askHead, askCardParts, carriesGrant, deferredLine, fixWaitLine, fixWaitRows, hasChoices, isReplyAsk, issueOpenLink, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, waitRowTarget, type NeedsItem } from "../asks.ts";
 import { ago } from "../inProgress.ts";
 import { jstStamp } from "../time.ts";
@@ -13,6 +14,7 @@ import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
 import { panels as pm } from "../i18n/panels.ts";
 import { AnswerArea, AskQuestion } from "./Approvals.tsx";
+import { AskBackground } from "./AskContext.tsx";
 import { SaidLines, useSaidLines } from "./GrantHeads.tsx";
 import { HolderLine } from "./HolderLine.tsx";
 import { PresetReplies } from "./PresetReplies.tsx";
@@ -105,6 +107,8 @@ export function NeedsRow(props: Props & { item: NeedsItem; whole?: boolean }) {
   const parts = askCardParts(a);
   const whole = props.whole === true && carriesGrant(a);
   const lead = item.row && !whole ? item.row.lead : parts.question ?? a.reason;
+  // the background goes with the question the line leads with (`askRows` takes the first that has one)
+  const asked = item.row && !whole ? item.asks.find((x) => askCardParts(x).question) ?? a : a;
   const taskId = item.asks.map(askTaskId).find((id) => id !== null) ?? null;
   const task = taskId ? props.tasks.find((x) => x.id === taskId) : undefined;
   const link = taskId ? null : item.asks.map(issueOpenLink).find((l) => l !== null) ?? null;
@@ -113,6 +117,8 @@ export function NeedsRow(props: Props & { item: NeedsItem; whole?: boolean }) {
   const kinds = isReplyAsk(a) ? [a.reason ?? KIND_LABEL[a.kind]] : [...new Set(item.asks.map((x) => KIND_LABEL[x.kind]))];
   const mcp = a.kind === "approval" ? mcpHintLabel(props.approvals.find((p) => a.id === `approval:${p.taskId}:${p.id}`)?.mcpHint) : null;
   const waiters = item.row ? waitersLine(item.row) : waitersLine(a);
+  // only what is not answerable now is marked: the rest of the list is
+  const tier = tierOfRow(item.asks);
   // a line that is answered in words only (no button of any kind, no question tool): one-press replies under its box
   const wordsOnly = takesReply(a) && answerButtons(a).length === 0 && !a.answers.includes("questions");
   const cause = taskId && isReplyAsk(a) ? props.sameCause?.[taskId] : undefined;
@@ -146,6 +152,7 @@ export function NeedsRow(props: Props & { item: NeedsItem; whole?: boolean }) {
         </div>
       )}
       {mcp && <span className="tag mcp-mark">{mcp}</span>}
+      <AskBackground text={asked.background} />
       {/* what a tool approval allows is read whole (never cut to two lines); another question's lead is its first lines */}
       {lead && (a.kind === "approval" ? <pre className="approval-detail needs-detail">{lead}</pre> : <div className={whole ? "needs-whole" : "needs-lead"}>{whole ? lead : questionHead(lead).head}</div>)}
       {/* what a confirmation is of (a settings change: the warning and every changed value) is above its button, whole */}
@@ -164,6 +171,7 @@ export function NeedsRow(props: Props & { item: NeedsItem; whole?: boolean }) {
       )}
       {granting.map((x) => (
         <div key={x.id} className="needs-granting" data-ask={x.id}>
+          <AskBackground text={x.background} />
           <div className="needs-lead">{questionHead(askCardParts(x).question ?? x.reason ?? KIND_LABEL[x.kind]).head}</div>
           <AnswerArea ask={x} busy={busy} compact onAnswer={(ans, _policy, seen) => void answer(x, ans, seen)} />
         </div>
@@ -183,6 +191,7 @@ export function NeedsRow(props: Props & { item: NeedsItem; whole?: boolean }) {
         </div>
       )}
       <div className="needs-foot">
+        {tier && tier !== "now" && <span className={`badge tier-mark tier-${tier}`}>{TIER_LABEL[tier]}</span>}
         {kinds.map((k) => (
           <span key={k} className="badge ask-kind">{k}</span>
         ))}

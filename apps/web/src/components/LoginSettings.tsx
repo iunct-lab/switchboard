@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from "react";
 import type { RunnerInfo, Settings, TaskSummary } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { type AwsLoginView, type GithubStatus, type Health } from "../api/daemon.ts";
-import { githubRowView, loginRowView, logoutConfirmText, switchboardRowView, type LoginRow } from "../loginRow.ts";
+import { awsLoginAfterReadError, githubRowView, loginRowView, logoutConfirmText, switchboardRowView, type LoginRow } from "../loginRow.ts";
 import { logoutPath } from "../login.ts";
 import { t } from "../i18n.ts";
 import { common as m } from "../i18n/common.ts";
@@ -120,7 +120,7 @@ function AwsLoginCommand(props: { runner: string; label: string; saved?: string;
   useEffect(() => {
     if (view?.state !== "waiting") return;
     const timer = setInterval(() => {
-      api.awsLoginState(props.runner).then(setView).catch(() => undefined);
+      api.awsLoginState(props.runner).then(setView).catch((e) => setView((v) => awsLoginAfterReadError(v, e)));
     }, 2000);
     return () => clearInterval(timer);
   }, [view?.state, props.runner]);

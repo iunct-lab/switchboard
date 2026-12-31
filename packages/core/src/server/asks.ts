@@ -23,12 +23,13 @@ import { dbPeers, holderOwner, markWaitFacts, ownerReads, refKey, refOwners, tas
 import { dependsResumePrompt } from "../depends-resume.ts";
 import { ResumeSupersededError } from "../tasks/state.ts";
 import { askedVerdict, GATE_PREFIX, gateAsks } from "../asks-gate.ts";
+import { onceEach, withTier } from "../asks-tier.ts";
 import { REPLY_PREFIX, replyAsks } from "../asks-reply.ts";
 import { stopsAnswered } from "../stop-answer.ts";
 import { approvalBatches, approvalWindowNote, awsStillWaiting, BatchAnswers } from "../approval-batch.ts";
 import { awsSessionStopId, resumeAwsSession } from "../aws-session.ts";
 import { awsLoginTarget } from "./logins.ts";
-import { ASK_HISTORY_MS, ON_HOLD_RESUME, REPLY_SOURCE_LABEL, askIdBase, asksFromBacklog, stopAskId, asksFromTasks, blockersOf, dedupeAsks, policyPbi, proceedingAsks, rankAsks, grantOfChoice, questionsChosen, questionsReply, resumeOfTask, withGone, type GoneFacts, type PolicyEnv, type PrFacts } from "../asks.ts";
+import { ASK_HISTORY_MS, ON_HOLD_RESUME, REPLY_SOURCE_LABEL, askIdBase, asksFromBacklog, stopAskId, asksFromTasks, blockersOf, dedupeAsks, policyPbi, proceedingAsks, rankAsks, grantOfChoice, questionsChosen, questionsReply, resumeOfTask, withGone, type GoneFacts, type PolicyEnv, type PrFacts, type SummaryAsk } from "../asks.ts";
 import { LATER_KEY, setLater, withDeferred, type Later } from "../asks-deferred.ts";
 import { readPrFacts } from "../remote-heads.ts";
 import { gateRecordsOf, STACK_GATE_LOOKBACK_MS } from "../gate-records.ts";
@@ -194,16 +195,17 @@ const queueStallNotice = (sc: Pick<ServerContext, "db" | "settings" | "queueRunn
 
 /**
  * What the Task's summary read the person is asked in its last reply: only while that reply is the Task's last word — the Task is
- * between turns and the summary read up to the end of the last turn. A summary made before `ask` was read, or mid-turn, has none.
+ * between turns and the summary read up to the end of the last turn. null = it read that reply and nothing is asked in it;
+ * undefined = not read (a summary made before `ask` was read or mid-turn, one behind the last turn, a turn in progress or failed).
  */
-const summaryAskOf = (db: Db, taskId: string): { question: string; choices: string[] } | null => {
+const summaryAskOf = (db: Db, taskId: string, lastReply: (taskId: string) => ReturnType<Db["lastReply"]>): SummaryAsk | null | undefined => {
   const t = db.getTask(taskId);
-  if (!t || !TURN_DONE.has(t.status)) return null;
+  if (!t || !TURN_DONE.has(t.status)) return undefined;
   const stored = db.taskSummary(taskId);
   const ask = stored?.summary?.ask;
-  if (!ask) return null;
-  const end = db.lastReply(taskId);
-  return end && stored.seq >= end.seq ? ask : null;
+  if (ask === undefined) return undefined;
+  const end = lastReply(taskId);
+  return end && stored!.seq >= end.seq ? ask : undefined;
 };
 
 /**
@@ -227,6 +229,12 @@ export const asksOf = (sc: Pick<ServerContext, "db" | "grantPrs" | "shownHeads" 
   const recorded = new Map<string, ReturnType<typeof sc.db.listStopRecords>>();
   const recordsOf = (id: string) => recorded.get(id) ?? recorded.set(id, sc.db.listStopRecords([id])).get(id)!;
   const reduced = new Map<string, ReturnType<typeof reduceStops>>();
+  // a Task's last reply and what its summary read are read once too: the questions are built and tiered from them
+  const replyOf = onceEach((id: string) => sc.db.lastReply(id));
+  const lastReply = (id: string) => replyOf(id)?.text ?? null;
+  const readAsk = onceEach((id: string) => summaryAskOf(sc.db, id, replyOf));
+  const summaryAsk = (id: string) => readAsk(id) ?? null;
+  const tiered = (asks: Ask[]) => withTier(asks, { summaryAsk: readAsk });
   let usual: ReturnType<typeof usualWaits> | undefined;
   let markEnv: ReturnType<typeof waitMarkEnv> | undefined;
   const fromTasks = asksFromTasks({
@@ -245,8 +253,8 @@ export const asksOf = (sc: Pick<ServerContext, "db" | "grantPrs" | "shownHeads" 
     resumeFailures: sc.failed,
     policy,
     mockups: sc.mockupsOf,
-    lastReply: (id) => sc.db.lastReply(id)?.text ?? null,
-    summaryAsk: (id) => summaryAskOf(sc.db, id),
+    lastReply,
+    summaryAsk,
   });
   // a question whose target is gone (its Issue closed, its PR ended, a newer stage Task of the Issue done) is over; each workspace's records are read when one is asked about
   const ends = new Map<string, ReturnType<typeof storedEnds>>();
@@ -265,19 +273,19 @@ export const asksOf = (sc: Pick<ServerContext, "db" | "grantPrs" | "shownHeads" 
   };
   // the stored Issues and PRs the owners are read from, once for the wait rows and the stall's notice
   const reads = ownerReads(sc.db);
-  const built = withGone([...asksFromBacklog(b.items, now, { holderOf: waitHolders(sc.db, reads, now), approvalPending: sc.approvalPendingOf(), resumeFailures: sc.failed, policy, mockups: sc.mockupsOf, startedBy: (w, n) => sc.db.askAnswer(`started:${w}#${n}`)?.result?.ask?.resume?.taskId ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, summaryAsk: (id) => summaryAskOf(sc.db, id), taskOf: (id) => sc.db.getTask(id) }), ...fromTasks], gone, now);
+  const built = withGone([...asksFromBacklog(b.items, now, { holderOf: waitHolders(sc.db, reads, now), approvalPending: sc.approvalPendingOf(), resumeFailures: sc.failed, policy, mockups: sc.mockupsOf, startedBy: (w, n) => sc.db.askAnswer(`started:${w}#${n}`)?.result?.ask?.resume?.taskId ?? null, lastReply, summaryAsk, taskOf: (id) => sc.db.getTask(id) }), ...fromTasks], gone, now);
   // a Task that needs the person and has no question of its own is a line of its own; a stage Task's newest sibling is read too, as it may have taken the work over
   const siblings = [...live.values()].flatMap((t) => (taskLane(t) === "needs" && t.workspaceId && t.stage?.issue != null ? (sc.db.lastStageTask(t.workspaceId, t.stage.issue) ?? []) : []));
   const later = sc.db.getSetting<Later>(LATER_KEY, {});
   const allTasks = [...new Map([...live.values(), ...siblings].map((t) => [t.id, t])).values()];
   // a Task whose merge verdict stopped to ask has the question of that verdict in place of the "返事待ち" line: the head stored of the PR has to be the one the verdict judged
-  const gated = withGone(gateAsks({ tasks: allTasks, asks: withDeferred(built, later), lastGate: (ids) => sc.db.lastGateJobs(ids), prHead: (w, repo, pr) => storedOpenHead(sc.db, w, repo, pr), workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null }), gone, now);
-  const replies = withGone(replyAsks({ tasks: allTasks, asks: withDeferred([...built, ...gated], later), markKey: (t) => lastStopMark(recordsOf(t.id))?.key ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null, summaryAsk: (id) => summaryAskOf(sc.db, id) }), gone, now);
+  const gated = withGone(gateAsks({ tasks: allTasks, asks: withDeferred(built, later), lastGate: (ids) => sc.db.lastGateJobs(ids), prHead: (w, repo, pr) => storedOpenHead(sc.db, w, repo, pr), workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null, lastReply }), gone, now);
+  const replies = withGone(replyAsks({ tasks: allTasks, asks: withDeferred([...built, ...gated], later), markKey: (t) => lastStopMark(recordsOf(t.id))?.key ?? null, lastReply, workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null, summaryAsk }), gone, now);
   // the confirmations the person put off: read once for both rankings below
   // a question the queue waits on for a PBI's 実装 is the person's: read from the same items the queue picks from
   const heldPbis = heldByQuestion(b.items);
   const unfolded = [...proceedingAsks(b.proceeding ?? [], now, { mockups: sc.mockupsOf, holds: (q) => heldPbis.get(`${q.workspaceId}#${q.issue.number}`) ?? [] }), ...built, ...gated, ...replies];
-  const all = rankAsks(withDeferred(dedupeAsks(unfolded), later, unfolded), b.items);
+  const all = rankAsks(tiered(withDeferred(dedupeAsks(unfolded), later, unfolded)), b.items);
   sc.tieAnswers(all);
   for (const id of sc.headMisses.keys()) if (!all.some((a) => a.id === id && (a.state === "open" || a.state === "held"))) sc.headMisses.delete(id);
   const asks = all.map((a) => (sc.headMisses.has(a.id) ? { ...a, policy: { ...a.policy, previous: sc.headMisses.get(a.id)! } } : a));
@@ -285,11 +293,15 @@ export const asksOf = (sc: Pick<ServerContext, "db" | "grantPrs" | "shownHeads" 
   const batches = withAwsLogin(sc, sc.batchAnswers.decorate(approvalBatches([...live.values()].map((t) => ({ task: t, records: recordsOf(t.id) })), asks)));
   // the daemon's notices last: one of them reads the batches
   // the second pass folds nothing new of a Task's (it adds notices), so the grants are still read from before the first fold
-  return { backlog: b, asks: rankAsks(withDeferred(dedupeAsks([...asks, ...sc.currentNotices(now, batches, asks), ...queueStallNotice(sc, asks, now, reads), ...configAsks(sc, now)]), later, unfolded), b.items).map((a) => withGrantHeads(sc, a)), batches };
+  return { backlog: b, asks: rankAsks(tiered(withDeferred(dedupeAsks([...asks, ...sc.currentNotices(now, batches, asks), ...queueStallNotice(sc, asks, now, reads), ...configAsks(sc, now)]), later, unfolded)), b.items).map((a) => withGrantHeads(sc, a)), batches };
 };
 
 export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "grantPrs" | "shownHeads" | "db" | "policyEnv" | "tasks" | "failed" | "mockupsOf" | "approvalPendingOf" | "tieAnswers" | "headMisses" | "batchAnswers" | "currentNotices" | "settings" | "queueRunning" | "awsLogins" | "lastAsks">): Promise<{ backlog: Backlog; asks: Ask[]; batches: AskBatch[] }> => {
-  const read = asksOf(sc, await sc.readBacklog(false));
+  const backlog = await sc.readBacklog(false);
+  // the list and the questions are two long computations: what waits (a request, `/api/health`) is let through between
+  // them. A timer, not `setImmediate`: measured, the latter runs before the waiting requests are read
+  await Bun.sleep(1);
+  const read = asksOf(sc, backlog);
   // kept for the look for nudges, which then does not read them again (conductor-nudges.ts); not in `asksOf`, whose other
   // caller reads the backlog without the `（リリース）` answers
   sc.lastAsks = { at: Date.now(), asks: read.asks, backlog: read.backlog };

@@ -31,7 +31,8 @@ export async function lookForNudges(sc: Pick<ServerContext, "db" | "currentAsks"
   if (!sc.opts.backlogAutoImport || looking.has(sc.db)) return;
   looking.add(sc.db);
   try {
-    const last = sc.db.getSetting<Look | null>(LOOK_KEY, null);
+    const lastLook = () => sc.db.getSetting<Look | null>(LOOK_KEY, null);
+    const last = lastLook();
     // the questions somebody read since the last look, within the interval, are not read again
     const read = sc.lastAsks;
     if (!read || !last || read.at <= last.at || now - read.at >= (sc.opts.afterCheckMs ?? AFTER_CHECK_MS)) await sc.currentAsks();
@@ -43,7 +44,8 @@ export async function lookForNudges(sc: Pick<ServerContext, "db" | "currentAsks"
     } catch (e) {
       console.error(`[conductor] what it watches: ${String((e as Error)?.message ?? e)}`);
     }
-    if (record(sc.db, got, last, now)) changed(sc);
+    // read again: other work runs while the questions are read, and may have made the look start over
+    if (record(sc.db, got, lastLook(), now)) changed(sc);
   } catch (e) {
     console.error(`[conductor] look for nudges: ${String((e as Error)?.message ?? e)}`);
   } finally {

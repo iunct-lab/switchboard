@@ -3,7 +3,7 @@ import { t } from "./i18n.ts";
 import { home } from "./i18n/home.ts";
 import { REASON_LABEL } from "./interventions.ts";
 import { jstStamp } from "./time.ts";
-import { waitingRows } from "./attention.ts";
+import { waitingRows, type HiddenAsks } from "./attention.ts";
 import { waitRowTarget, type AskRow } from "./asks.ts";
 import { applyRailFilter, RAIL_FACETS, railFilterActive, type RailFilter } from "./railFilter.ts";
 
@@ -36,13 +36,13 @@ export function filterTasks(tasks: TaskSummary[], f: { q: string; filter: RailFi
  * (`waitingRows`), narrowed by the rail's own search the way its Tasks are. Never with the archived ones, and none
  * for another state. Unnarrowed, Tasks and these rows are `waitingCount` of them.
  */
-export function waitingAskRowsOf(tasks: TaskSummary[], asks: Ask[], f: { q: string; filter: RailFilter; marks: Record<string, TaskStopMark> | null; now: number }): AskRow[] {
+export function waitingAskRowsOf(tasks: TaskSummary[], asks: Ask[], f: { q: string; filter: RailFilter; marks: Record<string, TaskStopMark> | null; now: number; hide: HiddenAsks }): AskRow[] {
   if (!f.filter.state?.includes("waits") || (f.filter.archive ?? []).length > 0) return [];
   const q = f.q.trim().toLowerCase();
   // the Tasks not archived, as Home and the 判断待ち screen pass them: an archived Task the rail holds once its アーカイブ box
   // was ticked is listed nowhere, so it must not hide its question row
   const live = tasks.filter((t) => t.archivedAt === null);
-  const rows = waitingRows(live, f.marks, asks, f.now).asks.filter((r) => (!q || r.title.text.toLowerCase().includes(q)));
+  const rows = waitingRows(live, f.marks, asks, f.now, f.hide).asks.filter((r) => (!q || r.title.text.toLowerCase().includes(q)));
   // the other picked facets (始め方 …) narrow a row by its Task as they narrow the Task rows (only those: an archived Task's
   // row stays, as above); a row whose Task the page does not hold cannot be told by them, so it is left out while one is picked
   const { state: _state, archive: _archive, ...others } = f.filter;

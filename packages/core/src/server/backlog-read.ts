@@ -83,6 +83,13 @@ export const mockupsOf = (sc: Pick<ServerContext, "artifacts">, id: string) => s
 export const withActive = (sc: Pick<ServerContext, "db" | "activeStageTask" | "mockupsOf">, b: Backlog): Backlog => {
   // the Tasks at work, read once for the whole list: an item whose creating Task still works is left by the automatic starts
   const flying = sc.db.inFlightTaskIds();
+  // the Issues with a stage Task at work, read once per workspace: most items have none and are not asked about one by one
+  const staged = new Map<string, Set<number>>();
+  const stagedIn = (workspaceId: string) => {
+    let issues = staged.get(workspaceId);
+    if (!issues) staged.set(workspaceId, (issues = sc.db.activeStageIssues(workspaceId)));
+    return issues;
+  };
   return {
     ...b,
     items: b.items.map((i) => {
@@ -90,7 +97,7 @@ export const withActive = (sc: Pick<ServerContext, "db" | "activeStageTask" | "m
       const item: BacklogItem = {
         ...stage,
         creatorTaskId: i.createdBy !== null && flying.has(i.createdBy) ? i.createdBy : null,
-        activeTaskId: sc.activeStageTask(i.workspaceId, i.number)?.id ?? null,
+        activeTaskId: stagedIn(i.workspaceId).has(i.number) ? (sc.activeStageTask(i.workspaceId, i.number)?.id ?? null) : null,
         mockups: i.mockupTask ? sc.mockupsOf(i.mockupTask) : [],
         // here, so a question's card does not read the whole asks list for them
         decision: i.decision && { ...i.decision, mockups: askBlock(i.decision.body, sc.mockupsOf).mockups },

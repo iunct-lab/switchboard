@@ -105,7 +105,7 @@ const SMALL = 10;
 
 /** A letter counts as one unit when it is narrow, else two (capitals and the widest small letters too). */
 const unitsOf = (c: string): number => (/^[ -~｡-ﾟ]$/.test(c) && !/^[A-Zmw@%&]$/.test(c) ? 1 : 2);
-const widthOf = (text: string, size: number): number => [...text].reduce((n, c) => n + unitsOf(c), 0) * size * 0.6;
+export const widthOf = (text: string, size: number): number => [...text].reduce((n, c) => n + unitsOf(c), 0) * size * 0.6;
 /** The text, cut with `…` when it is wider than `width`. */
 function fit(text: string, width: number, size: number): string {
   if (widthOf(text, size) <= width) return text;

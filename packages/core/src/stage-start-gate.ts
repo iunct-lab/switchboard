@@ -28,6 +28,29 @@ const ms = (t: string | null | undefined) => {
   return Number.isNaN(v) ? null : v;
 };
 
+type Pull = EventsInput["pulls"][number];
+const closersMemo = new WeakMap<EventsInput["pulls"], Map<number, Pull[]>>();
+
+/**
+ * The PRs that close each Issue, made once for a `pulls` array (one is made for each read and not changed after):
+ * going through every PR for every item is too slow.
+ */
+function closersOf(pulls: EventsInput["pulls"]): Map<number, Pull[]> {
+  let out = closersMemo.get(pulls);
+  if (!out) {
+    out = new Map();
+    for (const p of pulls) {
+      for (const n of p.closes) {
+        const list = out.get(n);
+        if (list) list.push(p);
+        else out.set(n, [p]);
+      }
+    }
+    closersMemo.set(pulls, out);
+  }
+  return out;
+}
+
 /**
  * The one place that lists the events of an item (`BacklogItem.events`). An event is a thing that happened once, that a
  * stage Task cannot make itself and that does not go back; each is dated by when it happened to the world, never by when a
@@ -60,7 +83,8 @@ export function eventsOf(input: EventsInput): BacklogEvent[] {
   }
   const family = new Set([item.number, ...subs]);
   const closedAt = (p: Pick<BacklogPullRequestData, "state" | "closedAt" | "mergedAt">) => (p.state === "MERGED" ? ms(p.mergedAt) ?? ms(p.closedAt) : p.state === "CLOSED" ? ms(p.closedAt) : null);
-  for (const p of pulls) if (p.closes.some((n) => family.has(n))) add(`pr:#${p.number}`, closedAt(p));
+  const closers = closersOf(pulls);
+  for (const n of family) for (const p of closers.get(n) ?? []) add(`pr:#${p.number}`, closedAt(p));
   // an answer counts only as the answer to a `## 判断待ち` on its Issue, once per question: a stage Task writes `## 回答`
   // itself too. The first `## 回答` after the question takes it up and counts, one that confirms the recommendation too: the
   // planning went on with it, but the 実装 (and a close left for it) waited for that confirmation. The record of an acceptance criterion confirmed (its text begins with

@@ -245,7 +245,7 @@ export function withOverlap(items: BacklogItem[], issues: Map<number, BacklogIss
   const now = new Date();
   // an In progress Task counts only where a session works on its PBI (`sessionOn`); one left In progress by a check that was still to come blocks no one
   const worked = sessionOn(opts);
-  const inProgress = [...issues.values()].filter((t) => holds(t) && statuses.get(t.number) === "In progress" && !(t.parent !== null && dated.has(t.parent)) && (t.parent === null || worked(t.parent)));
+  const inProgress = [...issues.values()].filter((t) => t.state === "OPEN" && statuses.get(t.number) === "In progress" && holds(t) && !(t.parent !== null && dated.has(t.parent)) && (t.parent === null || worked(t.parent)));
   // a PBI whose stage Task runs now: its open child Tasks are the other work too, even while their Status is not In progress yet
   const started = [...issues.values()]
     .filter((m) => m.state === "OPEN" && m.labels.includes("type:pbi") && active(m.number))

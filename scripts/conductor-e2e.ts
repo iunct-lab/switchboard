@@ -797,13 +797,13 @@ try {
 
   // (s) questions past the first ten are put into the conversation: two chosen by the person's words and confirmed by one
   // press, one with a permission on its own buttons
-  const decide = async (title: string, question: string, choices: string[]) => {
-    const body = ["## 判断待ち", "", `**問い**: ${question}`, "**選択肢**:", ...choices.map((c) => `- ${c}`), "**推奨**: A — あとで戻せる"].join("\n");
+  const decide = async (title: string, question: string, choices: string[], background?: string) => {
+    const body = ["## 判断待ち", "", ...(background ? [`**背景**: ${background}`] : []), `**問い**: ${question}`, "**選択肢**:", ...choices.map((c) => `- ${c}`), "**推奨**: A — あとで戻せる"].join("\n");
     const { number } = await post<{ number: number }>("/api/backlog", { workspaceId, title, body: "x", labels: ["type:pbi", "needs-decision"] });
     await post(`/api/backlog/${number}/comment`, { workspaceId, text: body });
     return until(async () => (await mine()).find((a) => a.issue?.number === number), `(s) the question of ${title}`);
   };
-  const graph = await decide("PBI: グラフの目標線", "目標の値はどこに置きますか。今の設定の形を変えずに済ませるか、グラフごとに持たせるかで、あとの移行の手間が変わります", ["A: 設定に置く — 影響: グラフ共通の値が 1 つ", "B: グラフごとに持つ — 影響: 表の移行が要る"]);
+  const graph = await decide("PBI: グラフの目標線", "目標の値はどこに置きますか。今の設定の形を変えずに済ませるか、グラフごとに持たせるかで、あとの移行の手間が変わります", ["A: 設定に置く — 影響: グラフ共通の値が 1 つ", "B: グラフごとに持つ — 影響: 表の移行が要る"], "目標の線を足す作業で、値の置き場所が決まっていない。");
   const notify = await decide("PBI: 知らせ方", `知らせはいつ出しますか（${"abcdefgh".repeat(12)}）`, ["A: 朝にまとめる", "B: すぐに出す"]);
   const permit = await decide("PBI: 公開", "公開の前の確認を通してよいですか", ["A: 通す — 許可: PR #1 をマージしてよい", "B: 待つ"]);
   const color = await decide("PBI: 色", "線の色はどうしますか", ["A: 青", "B: 赤"]);
@@ -833,6 +833,8 @@ try {
   const drawnShow = await until(async () => { const s = await block(); return s.chosen.length === 2 && s.own >= 2 ? s : null; }, "(s) the cards");
   assert(drawnShow.confirm === "選んだ 2 件を確定" && drawnShow.chosen[0]!.includes("A: 設定に置く") && drawnShow.chosen[1]!.includes("B: すぐに出す"), `(s) chosen ${JSON.stringify(drawnShow)}`);
   for (const a of three) assert((await stateOf(a.id)) === "open", "(s) showing answered");
+  // a chosen-here question says what it is about over the question, and why its recommendation under the choices
+  assert(await evaluate(`(() => { const c = document.querySelector('.conductor-log [data-shown="${graph.id}"]'); const [bg, why] = [c.querySelector('.ask-context:not(.ask-why)'), c.querySelector('.ask-why')]; const after = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); return !!bg && !!why && bg.textContent.includes('置き場所が決まっていない') && why.textContent.includes('あとで戻せる') && after(bg, c.querySelector('.ask-question')) && after(c.querySelector('.conduct-pick-options'), why); })()`), "(s) the background and the reason of a picked question");
   for (const [name, width, height, mobile] of [["phone", 390, 844, true], ["pc", 1280, 900, false]] as const) {
     await size(width, height, mobile);
     // drawn again at this width

@@ -1,9 +1,9 @@
-import { myTurnAsks, peersOf, personWait, taskLane, type Ask, type StopMarkCondition, type StopReasonCode, type StopState, type Task, type TaskOutcome, type TaskListItem, type TaskStopMark, type TaskStatus, type TaskSummary, type TerminalStatus } from "@switchboard/protocol";
+import { myTurnAsks, peersOf, personWait, taskLane, type Ask, type AskBatch, type StopMarkCondition, type StopReasonCode, type StopState, type Task, type TaskOutcome, type TaskListItem, type TaskStopMark, type TaskStatus, type TaskSummary, type TerminalStatus } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { task as m } from "./i18n/task.ts";
 import { home } from "./i18n/home.ts";
 import { TASK_STATUS } from "./inProgress.ts";
-import { waitingAskRows, type AskRow } from "./asks.ts";
+import { hiddenByBatches, waitingAskRows, type AskRow } from "./asks.ts";
 import { waitLine, waitParts } from "./taskList.ts";
 
 /**
@@ -125,15 +125,28 @@ export function attentionGroups(tasks: TaskSummary[], marks: Record<string, Task
   return { needs: [...byKey.values()], waiting };
 }
 
+/** What a screen shows on a card of its own, so 待機中 does not count it again: the stalled queue's notice and the batches. */
+export type HiddenAsks = { stall: Ask | null; batches: AskBatch[] };
+
+/** The questions 待機中 is made of: all but the stalled queue's notice and the ones a batch's card answers (`hiddenByBatches`). */
+export function countedAsks(asks: Ask[], hide: HiddenAsks): Ask[] {
+  return hiddenByBatches(asks.filter((a) => a.id !== hide.stall?.id), hide.batches);
+}
+
 /**
  * What 待機中 lists: the Tasks of that lane, and the question rows (`waitingAskRows`: the questions that cannot be answered now
- * and the waits that go on by themselves, one row per PBI else per Task) whose Task is not listed by itself. Home's folded
- * list and the 判断待ち screen's 待機中 group draw these, and `waitingCount` counts them. `asks` is the whole list of
- * questions (empty while it is not read).
+ * and the waits that go on by themselves, one row per PBI else per Task) whose Task is not listed by itself. The rail, Home's
+ * folded list and the 判断待ち screen's 待機中 group draw these, and `waitingCount` counts them. `asks` is the whole list of
+ * questions (empty while it is not read); `hide` says which of them are on a card of their own (`countedAsks`).
  */
-export function waitingRows(tasks: TaskSummary[], marks: Record<string, TaskStopMark> | null, asks: Ask[], now: number): { tasks: WaitingRow[]; asks: AskRow[] } {
+export function waitingRows(tasks: TaskSummary[], marks: Record<string, TaskStopMark> | null, asks: Ask[], now: number, hide: HiddenAsks): { tasks: WaitingRow[]; asks: AskRow[] } {
   const waiting = attentionGroups(tasks, marks, now).waiting;
-  return { tasks: waiting, asks: waitingAskRows(asks, listedTaskIds(tasks, marks, now)) };
+  return { tasks: waiting, asks: waitingAskRows(countedAsks(asks, hide), listedTaskIds(tasks, marks, now)) };
+}
+
+/** The Tasks under 実行中: the lane `active`, and one whose terminal waits for the person. */
+export function runningTasks(tasks: TaskSummary[], terminals: Record<string, TerminalStatus>): TaskSummary[] {
+  return tasks.filter((t) => taskLane(t) === "active" || terminals[t.id] === "waiting");
 }
 
 /**
@@ -145,9 +158,9 @@ export function listedTaskIds(tasks: TaskSummary[], marks: Record<string, TaskSt
   return new Set(tasks.filter((t) => { const lane = taskLane(t, marks?.[t.id], now, peers); return lane === "waits" || lane === "needs"; }).map((t) => t.id));
 }
 
-/** How many are 待機中 (`waitingRows`): Home's folded heading and the 判断待ち screen's 待機中 group say it with this one function. */
-export function waitingCount(tasks: TaskSummary[], marks: Record<string, TaskStopMark> | null, asks: Ask[], now: number): number {
-  const rows = waitingRows(tasks, marks, asks, now);
+/** How many are 待機中 (`waitingRows`), the number Home's folded heading says. */
+export function waitingCount(tasks: TaskSummary[], marks: Record<string, TaskStopMark> | null, asks: Ask[], now: number, hide: HiddenAsks): number {
+  const rows = waitingRows(tasks, marks, asks, now, hide);
   return rows.tasks.length + rows.asks.length;
 }
 

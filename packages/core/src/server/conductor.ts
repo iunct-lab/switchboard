@@ -123,7 +123,6 @@ export const conductorSituation = (sc: Pick<ServerContext, "db" | "cfg" | "setti
     patrols: patrolsOf(records),
     rules: rulesOf(sc.db),
     named: namedTasks(sc.db, [words, ...said].map(withoutAttachments)),
-    passkey: !!sc.cfg.sessionPublicKey,
     maxBytes: sc.settings().conductor.situationBytes,
   });
 };

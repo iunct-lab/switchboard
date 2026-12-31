@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { type Ask, type AskAnswer, type AskAnswerResult, type GrantHead, type LedgerSummary, type PendingApproval, type ReportRow, taskLane, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
+import { type Ask, type AskBatch, type AskAnswer, type AskAnswerResult, type GrantHead, type LedgerSummary, type PendingApproval, type ReportRow, taskLane, type TaskStopMark, type TaskSummary, type TerminalStatus, type Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { fmtUsd, OriginTag, pct, ResumeTag, RunnerPill, ShadowTag, WorkspaceTag } from "./ui.tsx";
 import { dotClass, waitParts, workspaceTag } from "../taskList.ts";
-import { activeLabel, attentionGroups, listedTaskIds, waitingCount, endedLabel, outcomeLabel, needsLabel, queuePosition, type AttentionGroup, outcomeDotClass } from "../attention.ts";
+import { activeLabel, attentionGroups, listedTaskIds, countedAsks, runningTasks, waitingCount, endedLabel, outcomeLabel, needsLabel, queuePosition, type AttentionGroup, outcomeDotClass } from "../attention.ts";
 import { reportMeta } from "../reports.ts";
 import { accountMark, quotaAsOf, quotaStale, resetLabel, windowLabel } from "../quota.ts";
 import { PresetReplies } from "./PresetReplies.tsx";
@@ -34,6 +34,8 @@ export function HomeCards(props: {
   onError: (msg: string) => void;
   asks: Ask[] | null;
   stall: Ask | null;
+  batches: AskBatch[];
+  terminals: Record<string, TerminalStatus>;
   onAsksChanged: () => void;
   approvals: PendingApproval[];
   onApprovalAnswered: (a: PendingApproval) => void;
@@ -58,7 +60,7 @@ export function HomeCards(props: {
       alive = false;
     };
   }, [reportScope]);
-  const active = useMemo(() => props.tasks.filter((x) => taskLane(x) === "active"), [props.tasks]);
+  const active = useMemo(() => runningTasks(props.tasks, props.terminals), [props.tasks, props.terminals]);
   const sendReply = (id: string) => async (text: string, seenHeads: GrantHead[]) => { await api.send(id, text, undefined, seenHeads); };
   // a wait past its limit moves to 要対応 as time passes: the lanes are read again each minute a draw happens in
   const minute = Math.floor(Date.now() / 60_000);
@@ -72,11 +74,12 @@ export function HomeCards(props: {
     }
     props.onAsksChanged();
   };
-  const { asks: asksList, stall, stuck, onAnswer: answerAsk } = props;
-  const rowAsks = useMemo(() => (asksList ?? []).filter((a) => a !== stall), [asksList, stall]);
+  const { asks: asksList, stall, batches, stuck, onAnswer: answerAsk } = props;
+  // 要対応's rows: the notice has its card above them
+  const rowAsks = useMemo(() => countedAsks(asksList ?? [], { stall, batches: [] }), [asksList, stall]);
   const fixWaits = useMemo(() => fixWaitRows(rowAsks).reduce((n, r) => n + r.asks.length, 0), [rowAsks]);
   const needsTotal = needsTotalOf(asksList, props.approvals, needs.length);
-  const waitingTotal = useMemo(() => waitingCount(props.tasks, props.stopMarks, rowAsks, minute * 60_000), [props.tasks, props.stopMarks, rowAsks, minute]);
+  const waitingTotal = useMemo(() => waitingCount(props.tasks, props.stopMarks, asksList ?? [], minute * 60_000, { stall, batches }), [props.tasks, props.stopMarks, asksList, stall, batches, minute]);
   // the last answer of 待機中 takes its fold away: why the work waits is said after it, outside of it
   const { said, read } = useSaidLines({ waits: true });
   const answerDeferred = async (ask: Ask, answer: AskAnswer) => {
@@ -207,7 +210,7 @@ export function HomeCards(props: {
                   <PresetReplies taskId={w.task.id} replies={repliesFor(w.task.status, props.stopMarks?.[w.task.id], hasChoices(asksList ?? [], w.task.id))} onSend={sendReply(w.task.id)} onError={props.onError} />
                 </div>
               ))}
-              <DeferredList asks={rowAsks} taskIds={listedTaskIds(props.tasks, props.stopMarks, minute * 60_000)} workspaces={props.workspaces} onAnswer={answerDeferred} onOpenTask={props.onOpenTask} />
+              <DeferredList asks={countedAsks(rowAsks, { stall, batches })} taskIds={listedTaskIds(props.tasks, props.stopMarks, minute * 60_000)} workspaces={props.workspaces} onAnswer={answerDeferred} onOpenTask={props.onOpenTask} />
             </details>
           )}
           <SaidLines lines={said} />

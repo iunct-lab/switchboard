@@ -1,23 +1,24 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { TaskSummary } from "@switchboard/protocol";
+import type { TaskSummary, TerminalStatus } from "@switchboard/protocol";
 import { HomeCards } from "./components/HomeCards.tsx";
 
 // Home's Task card (behind the band), drawn once: which heading a row is under, its dot and its words.
 const task = (id: string, over: Partial<TaskSummary>): TaskSummary =>
   ({ id, workspaceId: null, title: id, runner: "claude", status: "done", outcome: "finished", reviewedAt: null, queuedAt: null, resumeAt: null, resumeReason: null, resumePlannedAt: null, shadowOf: null, shadowStopped: false, origin: "switchboard", executionMode: "local", updatedAt: 1, createdAt: 1, statusAt: 1, archivedAt: null, ...over }) as TaskSummary;
 const noop = () => undefined;
-function rows(tasks: TaskSummary[], stopMarks: unknown = null, queue: TaskSummary[] = tasks): Record<string, { heading: string; html: string }> {
+function rows(tasks: TaskSummary[], stopMarks: unknown = null, queue: TaskSummary[] = tasks, terminals: Record<string, TerminalStatus> = {}): Record<string, { heading: string; html: string }> {
   Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: noop, removeItem: noop } });
-  const html = renderToStaticMarkup(createElement(HomeCards as never, { workspaces: [], tasks, queue, ledger: null, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, stopMarks, onOpenReport: noop, onOpenArtifacts: noop, stuck: [], onAnswer: async () => undefined } as never));
+  const html = renderToStaticMarkup(createElement(HomeCards as never, { workspaces: [], tasks, queue, ledger: null, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, asks: null, stall: null, batches: [], terminals, stopMarks, onOpenReport: noop, onOpenArtifacts: noop, stuck: [], onAnswer: async () => undefined } as never));
   const out: Record<string, { heading: string; html: string }> = {};
   let heading = "";
   for (const part of html.split(/(?=<h5|<button|<summary)/)) {
     const h = part.match(/^<(?:h5|summary)[^>]*>([^<]*)/);
     if (h) heading = h[1]!;
     const id = tasks.find((x) => part.startsWith("<button") && part.includes(`<span class="t">${x.id}</span>`))?.id;
-    if (id) out[id] = { heading, html: part };
+    // the first row of a Task: one whose terminal waits is under 実行中 and also under its lane further down
+    if (id && !out[id]) out[id] = { heading, html: part };
   }
   return out;
 }
@@ -41,6 +42,11 @@ test("Home under a scope: a queued Task's place counts the other Workspaces' Tas
   const b2 = task("b2", { workspaceId: "ws_b", status: "idle", outcome: "unknown", queuedAt: 2, createdAt: 2 });
   const a1 = task("a1", { workspaceId: "ws_a", status: "idle", outcome: "unknown", queuedAt: 3, createdAt: 3 });
   expect(rows([a1], null, [b1, b2, a1]).a1!.html).toContain("開始前（3 番目）");
+});
+
+test("Home: a Task whose terminal waits for the person is under 実行中, as on the rail", () => {
+  const tasks = [task("asks", {})];
+  expect(rows(tasks, null, tasks, { asks: "waiting" }).asks!.heading).toStartWith("実行中 · 1");
 });
 
 test("Home: a stopped Task with a planned resume is under 実行中 with its own dot and state word, not the running dot", () => {

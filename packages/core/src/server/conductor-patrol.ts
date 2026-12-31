@@ -32,15 +32,16 @@ const looking = new WeakSet<Db>();
 /** The look for nudges, then the patrol when one is due: the patrol is given what that look told. */
 export async function lookAndPatrol(sc: Context & Parameters<typeof lookForNudges>[0]): Promise<void> {
   if (looking.has(sc.db)) return;
-  const now = sc.opts.patrolNow?.() ?? Date.now();
+  const clock = () => sc.opts.patrolNow?.() ?? Date.now();
   looking.add(sc.db);
   try {
-    await lookForNudges(sc, now);
+    await lookForNudges(sc, clock());
   } finally {
     looking.delete(sc.db);
   }
+  // timed now, not from before the look: other work ran while it read the questions.
   // not awaited: the looks go on while a patrol's turn runs
-  void patrol(sc, now).catch((e) => console.error(`[conductor] patrol: ${String((e as Error)?.message ?? e)}`));
+  void patrol(sc, clock()).catch((e) => console.error(`[conductor] patrol: ${String((e as Error)?.message ?? e)}`));
 }
 
 export async function patrol(sc: Context, now: number): Promise<void> {

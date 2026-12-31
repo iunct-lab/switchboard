@@ -39,6 +39,15 @@ test("a Task that needs the person and recorded no question is a line with its j
   expect(html).toContain("返事待ち");
 });
 
+test("tier: a line for 手を動かす or 問いが見つからない is marked at its foot with the frontmost of its questions; one answerable now has no mark", () => {
+  const line = (...tiers: Array<Ask["tier"]>) => draw(tiers.map((tier, i) => mk({ id: `d${i}`, pbi: { number: 7, title: "選ぶ", url: "u" }, question: "どうするか", answers: ["text"], tier })));
+  expect(line("hands")).toContain(">手を動かす</span>");
+  expect(line("none")).toContain(">問いが見つからない</span>");
+  expect(line("none", "hands")).toContain(">手を動かす</span>");
+  expect(line("hands", "now")).not.toContain("tier-mark");
+  expect(line("now")).not.toContain("tier-mark");
+});
+
 test("a question with choices has a button for each, one without has the reply box", () => {
   const choices = mk({ id: "d", pbi: { number: 7, title: "選ぶ", url: "u" }, question: "どちらにするか", choices: ["A: 置き換える", "B: 足す"], answers: ["choice", "text", "hold"] });
   const html = draw([choices]);
@@ -51,7 +60,7 @@ test("a question with choices has a button for each, one without has the reply b
   expect(words).not.toContain("A: 置き換える");
 });
 
-test("a stop with a grant shows the grant line and its own button, and a choice's grant its line; the 次回も使う form and the impact line are not drawn", () => {
+test("a stop with a grant shows the grant line and its own button, and a choice's grant its line; the choice's impact is, the 次回も使う form is not", () => {
   const html = draw([mk({ id: "s", kind: "stop", task: { id: "tk", title: "許可待ち", stageIssue: null }, reason: "許可が要る", grant: "git push だけ許可します", answers: ["grant", "text"], source: { label: "Task の会話", url: null, taskId: "tk" } })]);
   expect(html).toContain("この操作だけ許可して続ける");
   expect(html).toContain("許可: git push だけ許可します");
@@ -59,7 +68,7 @@ test("a stop with a grant shows the grant line and its own button, and a choice'
   const policy = { scopes: ["once", "repo"], note: null, defaults: { target: "x", when: [], expiresAt: null }, applied: null, previous: null };
   const withChoice = draw([mk({ id: "c", kind: "check", task: { id: "tk", title: "選ぶ", stageIssue: null }, choices: ["A: 登録しない", B], grants: [null, "定期実行を登録することだけ許可します"], answers: ["choice", "text"], policy: policy as Ask["policy"] })]);
   expect(withChoice).toContain("許可: 定期実行を登録することだけ許可します");
-  expect(withChoice).not.toContain("影響: 毎日 PR が出る");
+  expect(withChoice).toContain("影響: 毎日 PR が出る");
   expect(withChoice).not.toContain("次回も使う");
 });
 
@@ -265,4 +274,59 @@ test("a question taken from a last reply or the merge gate has its source once, 
   }
   // a line with no extracted question keeps what it had: no source line
   expect(draw([mk({ id: "d", question: "どちらか", choices: ["A"], answers: ["choice"], source: { label: "Task の会話", url: null, taskId: "tk" } })])).not.toContain("出所:");
+});
+
+test("background is drawn above the question; a long one shows its first lines and opens whole; none draws nothing", () => {
+  const short = draw([mk({ id: "d", pbi: { number: 7, title: "PBI", url: "u" }, question: "どこで文にするか", background: "費用が変わる。\n計画では<b>決めていない</b>。", answers: ["text"] })]);
+  expect(short).toContain("背景");
+  // the Issue's own words are text, never markup
+  expect(short).toContain("計画では&lt;b&gt;決めていない&lt;/b&gt;。");
+  expect(short.indexOf("費用が変わる")).toBeLessThan(short.indexOf("どこで文にするか"));
+  expect(short).not.toContain("<details");
+  const lines = Array.from({ length: 9 }, (_, n) => `背景の ${n + 1} 行目`).join("\n");
+  const long = draw([mk({ id: "d", question: "どちらか", background: lines, answers: ["text"] })]);
+  expect(long).toContain('<span class="q-head">背景の 1 行目');
+  expect(long).toContain("背景の 6 行目 …</span>");
+  expect(long).toContain("全文");
+  expect(long).toContain("背景の 9 行目</details>");
+  expect(draw([mk({ id: "d", question: "どちらか", answers: ["text"] })])).not.toContain("背景");
+});
+
+test("background of a row comes with the question it leads with, and of each further question that sends a grant", () => {
+  const pbi = { number: 7, title: "PBI", url: "u" };
+  const html = draw([
+    mk({ id: "d", pbi, question: "どちらにしますか", background: "BG-FIRST", answers: ["text"] }),
+    mk({ id: "s", kind: "stop", pbi, task: { id: "tk", title: "実装", stageIssue: 7 }, question: "出してよいか", background: "BG-GRANT", grant: "PR #9 をマージしてよい", answers: ["grant", "text"] }),
+  ]);
+  expect(html.indexOf("BG-FIRST")).toBeLessThan(html.indexOf("どちらにしますか"));
+  expect(html.indexOf("BG-GRANT")).toBeLessThan(html.indexOf("出してよいか"));
+  expect(html.indexOf("BG-GRANT")).toBeGreaterThan(html.indexOf("どちらにしますか"));
+});
+
+test("impact is on each choice's button and the recommendation's reason under them, once; the grant stays whole and unfolded", () => {
+  const grant = "定期実行を 1 件登録することと、その結果を毎朝通知に出すことだけを許可します。ほかの操作は含みません";
+  const ask = mk({
+    id: "d", question: "どうするか", background: Array.from({ length: 9 }, (_, n) => `行 ${n}`).join("\n"),
+    choices: ["A: ブラウザの機能 — 影響: 追加の費用なし", `B: 登録する — 影響: 毎日 PR が出る — 許可: ${grant}`], grants: [null, grant],
+    recommendation: { choice: "A", why: "費用がかからない" }, answers: ["choice", "hold"],
+  });
+  const html = draw([ask]);
+  expect(html).toContain("影響: 追加の費用なし");
+  expect(html).toContain("影響: 毎日 PR が出る");
+  expect(html).toContain("推奨の理由");
+  expect(html.split("費用がかからない").length).toBe(2);
+  expect(html.indexOf("費用がかからない")).toBeGreaterThan(html.indexOf("B: 登録する"));
+  expect(html).toContain(`<div class="ask-grant">許可: ${grant}</div>`);
+  // what 保留 does is still not said on a row
+  expect(html).not.toContain("判断待ちのまま");
+  // no button is the recommended one, so there is no reason to put under them
+  expect(draw([mk({ ...ask, choices: [], grants: [], answers: ["text"] })])).not.toContain("推奨の理由");
+  expect(draw([mk({ ...ask, recommendation: { choice: "A", why: "" } })])).not.toContain("推奨の理由");
+});
+
+test("impact of the recommended choice is on the button that keeps it, with the reason under the buttons", () => {
+  const html = draw([mk({ id: "p", proceeding: true, question: "どうするか", choices: ["A: 置き換える — 影響: 速い", "B: 足す — 影響: 遅い"], recommendation: { choice: "A", why: "小さい" }, answers: ["confirm", "choice"] })]);
+  expect(html).toContain("影響: 速い");
+  expect(html).toContain("影響: 遅い");
+  expect(html.indexOf("小さい")).toBeGreaterThan(html.indexOf("影響: 遅い"));
 });

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { type Ask, type AskAnswer, type AskAnswerResult, type AskChanged, type GrantHead, type CreateTaskInput, type PendingApproval, type LedgerSummary, type RunnerId, type Schedule, type Task, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
+import { type Ask, type AskBatch, type AskAnswer, type AskAnswerResult, type AskChanged, type GrantHead, type CreateTaskInput, type PendingApproval, type LedgerSummary, type RunnerId, type Schedule, type Task, type TaskStopMark, type TaskSummary, type TerminalStatus, type Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { type Health } from "../api/daemon.ts";
 import { fmtUsd, pct } from "./ui.tsx";
@@ -34,6 +34,10 @@ export function Home(props: {
   asks: Ask[] | null;
   /** The stalled queue's one notice among them. */
   stall: Ask | null;
+  /** The batches that came with them: their questions are answered on the 判断待ち screen's cards, not 待機中. */
+  batches: AskBatch[];
+  /** Claude Code in each Task's terminal tab: a Task whose terminal waits is 実行中. */
+  terminals: Record<string, TerminalStatus>;
   /** An answer or 確認済み was given from here: the questions are read again. */
   onAsksChanged: () => void;
   /** The live tool approvals. */

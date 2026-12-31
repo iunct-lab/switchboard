@@ -1,4 +1,4 @@
-import type { AnswerPolicy, Artifact, Ask, AskAnswerKind, AskQuestion, AskBlocker, AskResume, AskPolicy, ApprovalRuleMatch, BacklogItem, EventEnvelope, HolderOwner, PendingApproval, PolicySubject, ProceedingQuestion, StopSummary, Task, TaskStopMark, WaitPeers } from "@switchboard/protocol";
+import type { AnswerPolicy, Artifact, Ask, AskAnswerKind, AskQuestion, AskBlocker, AskResume, AskPolicy, ApprovalRuleMatch, BacklogItem, EventEnvelope, HolderOwner, OverviewSummary, PendingApproval, PolicySubject, ProceedingQuestion, StopSummary, Task, TaskStopMark, WaitPeers } from "@switchboard/protocol";
 import { CONSENT_CHARS } from "./merge-consent.ts";
 import { findGrantSentences } from "./merge-grants.ts";
 import { overWaits, personWait, taskLane, waitHeld } from "@switchboard/protocol";
@@ -22,24 +22,37 @@ import { answerableWait, siblingWaitLabels, stopsMakingWait, WAIT_KEEP_CHOICE, W
 export { ASK_HISTORY_MS };
 
 /**
- * The question, choices, recommendation, where it stopped (`**止めた場所**:`, with the first `PR #n` it names) and
+ * The question, its background (`**背景**:`, over the lines up to the next `**…**:` field or heading), choices, recommendation, where it stopped (`**止めた場所**:`, with the first `PR #n` it names) and
  * the Task whose artifacts are its screen mockups (`**画面イメージ**:`, the first id in it) of a `## 判断待ち`
  * (`**問い**:`), in the form of issue-workflow's 「判断待ちの出し方」.
  * A choice's ` — 許可: <文>` is its grant, kept in the choice's text too (the reply sends the line as it is).
  * Lines not in that form are left; what is not there is null / empty.
  */
-export function parseAskBlock(text: string): { question: string | null; choices: string[]; grants: Array<string | null>; recommendation: Ask["recommendation"]; place: Ask["place"]; mockupTask: string | null } {
+export function parseAskBlock(text: string): { question: string | null; background: string | null; choices: string[]; grants: Array<string | null>; recommendation: Ask["recommendation"]; place: Ask["place"]; mockupTask: string | null } {
   let question: string | null = null;
   let mockupTask: string | null = null;
   let recommendation: Ask["recommendation"] = null;
   let place: Ask["place"] = null;
   let inPlace = false;
+  let background: string[] | null = null;
+  let inBackground = false;
   const choices: string[] = [];
   let inChoices = false;
   for (const raw of text.split("\n")) {
     const line = raw.trim();
-    const field = /^\*\*(問い|選択肢|推奨|止めた場所|画面イメージ)\*\*[:：]\s*(.*)$/.exec(line);
+    const field = /^\*\*(背景|問い|選択肢|推奨|止めた場所|画面イメージ)\*\*[:：]\s*(.*)$/.exec(line);
+    if (inBackground) {
+      if (/^(\*\*[^*]+\*\*[:：]|#{1,6}\s)/.test(line)) inBackground = false;
+      else {
+        background!.push(line);
+        continue;
+      }
+    }
     if (field) {
+      if (field[1] === "背景" && background === null) {
+        background = [field[2]!];
+        inBackground = true;
+      }
       inChoices = field[1] === "選択肢";
       inPlace = field[1] === "止めた場所" && place === null;
       const value = field[2]!.trim();
@@ -65,7 +78,7 @@ export function parseAskBlock(text: string): { question: string | null; choices:
     if (inChoices && /^[-*] /.test(line)) choices.push(line.slice(2).trim());
     else if (line) inChoices = inPlace = false;
   }
-  return { question, choices, grants: choices.map(grantOfChoice), recommendation, place, mockupTask };
+  return { question, background: background?.join("\n").trim() || null, choices, grants: choices.map(grantOfChoice), recommendation, place, mockupTask };
 }
 
 /** The grant of a choice: what follows ` — 許可: ` in its line; null = none. */
@@ -369,14 +382,14 @@ const withPolicy = (a: Ask, subject: PolicySubject | null, confirmHit: ApprovalR
 
 /** The answer fields of a built question: what it takes, and nothing in the way or going on yet. */
 const noPolicy: AskPolicy = { scopes: [], note: null, defaults: null, applied: null, previous: null };
-export const unanswered = { questions: [] as AskQuestion[], grants: [] as Array<string | null>, grantHeads: [] as Ask["grantHeads"], grant: null, answers: [] as AskAnswerKind[], deferred: null as Ask["deferred"], rejected: null as Ask["rejected"], mockups: [] as Artifact[], place: null, blockers: [] as AskBlocker[], resume: null, subject: null, policy: noPolicy, unblocks: [] as Ask["unblocks"], waiting: [] as Ask["waiting"], priority: null, lastReply: null, holders: [] as Ask["holders"], stall: null };
+export const unanswered = { questions: [] as AskQuestion[], grants: [] as Array<string | null>, grantHeads: [] as Ask["grantHeads"], grant: null, answers: [] as AskAnswerKind[], deferred: null as Ask["deferred"], tier: null as Ask["tier"], rejected: null as Ask["rejected"], mockups: [] as Artifact[], place: null, blockers: [] as AskBlocker[], resume: null, subject: null, policy: noPolicy, unblocks: [] as Ask["unblocks"], waiting: [] as Ask["waiting"], priority: null, lastReply: null, holders: [] as Ask["holders"], stall: null, background: null as Ask["background"] };
 /** Fills `answers` once the rest is known. */
 const withAnswers = (a: Ask): Ask => ({ ...a, answers: answersOf(a) });
 
 const issueUrl = (i: BacklogItem, n: number) => i.url.replace(/\d+$/, String(n));
 
 /** The fields every question of a backlog item shares. */
-const base = (i: BacklogItem): Pick<Ask, "workspace" | "pbi" | "issue" | "task" | "choices" | "questions" | "grants" | "grantHeads" | "grant" | "recommendation" | "conditions" | "answers" | "deferred" | "rejected" | "mockups" | "place" | "blockers" | "resume" | "subject" | "policy" | "unblocks" | "waiting" | "priority" | "lastReply" | "holders" | "stall"> => ({
+const base = (i: BacklogItem): Pick<Ask, "workspace" | "pbi" | "issue" | "task" | "choices" | "questions" | "grants" | "grantHeads" | "grant" | "recommendation" | "conditions" | "answers" | "deferred" | "tier" | "rejected" | "mockups" | "place" | "blockers" | "resume" | "subject" | "policy" | "unblocks" | "waiting" | "priority" | "lastReply" | "holders" | "stall" | "background"> => ({
   ...unanswered,
   workspace: { id: i.workspaceId, name: i.workspaceName },
   pbi: { number: i.number, title: i.title, url: i.url },
@@ -412,13 +425,19 @@ export const stopAskId = (s: Pick<StopSummary, "key" | "contentAt">): string => 
 /** A `depends` stop the app does not resume asks the person: its question is the stop's, so a wait past its limit makes none of its own. */
 export const asksPersonOnStop = (s: Pick<StopSummary, "reason" | "state" | "conditions">): boolean => s.reason === "depends" && s.state === "waiting" && !resumableDepends(s);
 
-/** The source label of a question read from the Task's last reply (the summary's `ask`: a question and choices). */
+/** The source label of a question read from the Task's last reply (the summary's `ask`: a question and choices, with a background and a recommendation where written). */
 export const REPLY_SOURCE_LABEL = "最後の返答から";
-export type SummaryAsk = { question: string; choices: string[] };
+export type SummaryAsk = NonNullable<OverviewSummary["ask"]>;
 
 /** The choices read from a reply that may be shown to press: a model wrote them, so one in the form of a grant (a merge sentence, a ` — 許可: ` choice, a sentence ending 許可します) is dropped. */
 export function safeReplyChoices(choices: string[]): string[] {
   return choices.filter((c) => findGrantSentences(c).length === 0 && grantOfChoice(c) === null && !/許可します[。.！!]*\s*$/.test(c.trim()));
+}
+
+/** The recommendation read from a reply, only when it is one of the choices that may be shown to press. */
+export function safeRecommendation(ask: SummaryAsk): Ask["recommendation"] {
+  const r = ask.recommendation;
+  return r && safeReplyChoices(ask.choices).includes(r.choice) ? r : null;
 }
 
 function stopAsk(s: StopSummary, shared: Omit<Ask, "id" | "kind" | "needs" | "state" | "at" | "changedAt" | "reason" | "question" | "next" | "source" | "route" | "conditions" | "task" | "lastReply">, next: string | null, outcome: Task["outcome"] | null, lastReply?: (taskId: string) => string | null, summaryAsk?: (taskId: string) => SummaryAsk | null): Ask {
@@ -432,7 +451,7 @@ function stopAsk(s: StopSummary, shared: Omit<Ask, "id" | "kind" | "needs" | "st
   const [needs, state]: [Ask["needs"], Ask["state"]] =
     s.next === "none" ? [NEEDS_PERSON.has(s.reason) || s.lastAnswer ? "person" : "auto", "resolved"] : answered ? ["person", "answered"] : asks && (outcome === "needs_action" || outcome === "failed") ? ["person", "open"] : asks && outcome === "finished" ? ["auto", "resolved"] : ["auto", "open"];
   const grant = NEEDS_PERSON.has(s.reason) ? s.grant : null;
-  // with no grant sentence, the question and choices are the ones read from the Task's last reply
+  // with no grant sentence, the question, choices, background and recommendation are the ones read from the Task's last reply
   const read = needs === "person" && state === "open" && grant === null ? (summaryAsk?.(s.work.taskId) ?? null) : null;
   return {
     ...shared,
@@ -445,7 +464,7 @@ function stopAsk(s: StopSummary, shared: Omit<Ask, "id" | "kind" | "needs" | "st
     task: { id: s.work.taskId, title: null },
     reason: `${s.reason}: ${s.evidence}${dueOf(s)}`,
     question: read?.question ?? null,
-    ...(read ? { choices: safeReplyChoices(read.choices) } : {}),
+    ...(read ? { choices: safeReplyChoices(read.choices), background: read.background ?? null, recommendation: safeRecommendation(read) } : {}),
     grant,
     next,
     source: { label: read ? REPLY_SOURCE_LABEL : "停止記録", url: null, taskId: s.work.taskId },
@@ -613,6 +632,7 @@ export function proceedingAsks(list: ProceedingQuestion[], now: number, opts: { 
       return withAnswers({
         ...unanswered,
         ...askBlock(q.body, opts.mockups),
+        ...(state === "open" ? {} : { background: null }),
         id: `proceed:${q.workspaceId}#${q.issue.number}@${q.at}`,
         kind: "decision",
         needs: held.length ? "person" : "auto",
@@ -698,7 +718,7 @@ export function withGone(asks: Ask[], facts: GoneFacts, now: number): Ask[] {
     .map((a) => {
       if ((a.state !== "open" && a.state !== "held") || a.needs !== "person" || !(a.kind === "decision" || a.kind === "check" || a.kind === "stop" || a.kind === "confirmation" || (a.kind === "wait" && a.wait !== undefined && ENDED_WAITS.has(a.wait.kind)))) return a;
       const g = gone(a);
-      return g ? { ...a, state: "resolved" as const, changedAt: g.at ?? a.changedAt, reason: `${g.why}（対象が無くなった）`, answers: [], resume: null, lastReply: null } : a;
+      return g ? { ...a, state: "resolved" as const, changedAt: g.at ?? a.changedAt, reason: `${g.why}（対象が無くなった）`, background: null, answers: [], resume: null, lastReply: null } : a;
     })
     .filter(isShown(now));
 }
@@ -995,12 +1015,16 @@ export function dedupeAsks(asks: Ask[]): Ask[] {
 /** The numbers a question is about: its PBI, the Issue it is asked on, and its stage Task's Issue. */
 const askNumbers = (a: Ask) => new Set([a.pbi?.number, a.issue?.number, stageIssue(a)].filter((n): n is number => typeof n === "number"));
 
+/** The order of the tiers among the person's questions; one with no tier is as one answerable now. */
+const TIER_ORDER: Record<NonNullable<Ask["tier"]>, number> = { now: 0, hands: 1, none: 2 };
+
 /**
  * The questions with what waits on them: the other PBIs of the same Workspace whose unmet prerequisite or wait names the
  * question's numbers (directly; Issues and PRs share numbers, so only the number is compared). They are `unblocks` when
  * the answer closes the question's PBI — the confirmation line `pbiProgress` names (`progress.closesOnAnswer`), the only
  * answer that meets a prerequisite — and `waiting` otherwise: they wait for the PBI to be done, not for this answer.
- * `priority` = the Priority of the question's item. The person's questions (open, or held) are ordered by how many an
+ * `priority` = the Priority of the question's item. The person's questions (open, or held) are ordered by their tier
+ * (`now`, `hands`, `none`), then by how many an
  * answer lets go on (`unblocks`; `waiting` is not counted), then Priority (P0 first, unset last), then newest; the other
  * groups keep `dedupeAsks`' order.
  */
@@ -1019,6 +1043,6 @@ export function rankAsks(asks: Ask[], items: BacklogItem[]): Ask[] {
     const closes = !!pbi && pbi.progress.closesOnAnswer === line && a.deferred !== "due";
     return { ...a, unblocks: closes ? list : none, waiting: closes ? none : list, priority: own?.priority ?? null };
   });
-  const person = ranked.filter((a) => groupOf(a) === 0).sort((a, b) => b.unblocks.length - a.unblocks.length || priorityRank(a.priority) - priorityRank(b.priority) || b.at - a.at);
+  const person = ranked.filter((a) => groupOf(a) === 0).sort((a, b) => TIER_ORDER[a.tier ?? "now"] - TIER_ORDER[b.tier ?? "now"] || b.unblocks.length - a.unblocks.length || priorityRank(a.priority) - priorityRank(b.priority) || b.at - a.at);
   return [...person, ...ranked.filter((a) => groupOf(a) !== 0)];
 }

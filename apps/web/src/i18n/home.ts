@@ -294,7 +294,6 @@ export const home = msgs({
   pickOwnWords: { ja: "自分の言葉で答える", en: "Answer in my own words" },
   pickSaid: { ja: "あなたの言葉から", en: "From your words" },
   pickRecommended: { ja: "推奨", en: "Recommended" },
-  pickWhy: { ja: "推奨の理由: {why}", en: "Why it is recommended: {why}" },
   pickRecorded: { ja: "回答済み: {title} → {choice}", en: "Answered: {title} → {choice}" },
   pickDone: { ja: "回答済み: {title}", en: "Answered: {title}" },
   pickClosed: { ja: "この問いはもう開いていません", en: "This question is no longer open" },

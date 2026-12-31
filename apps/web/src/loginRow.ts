@@ -1,4 +1,5 @@
 import { isWorkingStatus, type RunnerInfo, type TaskSummary } from "@switchboard/protocol";
+import type { AwsLoginView } from "./api/daemon.ts";
 import { t } from "./i18n.ts";
 import { common } from "./i18n/common.ts";
 import type { LoginMode } from "./login.ts";
@@ -46,6 +47,14 @@ export function switchboardRowView(mode: LoginMode | undefined): LoginRow {
 /** `gh` (GitHub's CLI) logs in through the same relay as a runner, at its own path. */
 export function loginPath(runner: string): string {
   return runner === "gh" ? "/api/github/login" : `/api/runners/${runner}/login`;
+}
+
+/**
+ * What the AWS login shows after a re-read failed. A 404 means the daemon no longer knows the login (it restarted), so the
+ * waiting code is dead and nothing is shown; any other failure says nothing about the login, so what is shown stays.
+ */
+export function awsLoginAfterReadError(view: AwsLoginView | null, e: unknown): AwsLoginView | null {
+  return (e as { status?: number } | null)?.status === 404 ? null : view;
 }
 
 /** gh's row: login while logged out, logout once in, nothing to press without gh. */

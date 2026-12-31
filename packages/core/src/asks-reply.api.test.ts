@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { taskLane, type AgentEvent, type AskQuestion, type RunnerAdapter, type StartOptions } from "@switchboard/protocol";
+import { taskLane, type AgentEvent, type Ask, type AskQuestion, type OverviewSummary, type RunnerAdapter, type StartOptions } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { NO_GH, NO_HISTORY, fakeAdapter, j, startServer, waitFor } from "./api-test-harness.ts";
+import { parseSummary, type summarizeTask } from "./task-summary.ts";
 
 // Every Task the Tasks list puts in 要対応 has a question of the person's in the asks list, however old it is and
 // whether or not anything was recorded for it; the line made for one with none is answered in text.
@@ -59,6 +60,91 @@ describe("a Task that needs the person has a question in the list", () => {
       expect(res.status).toBe(200);
       await waitFor(async () => [...sends, ...starts.map((x) => x.prompt)].some((s) => s.includes("進めてください")));
       await waitFor(async () => !((await fetch(`${b}/api/asks`).then(j)) as { asks: Array<{ id: string; state: string }> }).asks.some((a) => a.id === line.id && a.state === "open"));
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("tier: what allows something is answerable now whatever the summary reads, and every Task that needs the person keeps its line in any tier", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-tier-asks-"));
+    const stop = { id: "g", op: "ask", target: "実行", reason: "permission", evidence: "マージしてよいか", grant: "PR #12 をマージしてよい" };
+    const stopped: AgentEvent[] = [START, { t: "message.delta", role: "assistant", text: `\n\`\`\`switchboard-stop\n${JSON.stringify(stop)}\n\`\`\`\n` }, END];
+    // the reply is said, so that each of these turns has something to summarize
+    const said: AgentEvent = { t: "message.delta", role: "assistant", text: "実機で確認してください" };
+    const turns: Record<string, AgentEvent[]> = { approve: scripts.approve!, fail: scripts.fail!, ask: [START, said, { t: "question.ask", id: "q1", questions: [QUESTION] }, END], granted: stopped };
+    const adapter: RunnerAdapter = { ...fakeAdapter([START, END]), start: (o, emit) => fakeAdapter(turns[o.prompt] ?? [START, said, END]).start(o, emit) };
+    // by the Task's title: no question found, work first, or a summary that cannot be made; the others read "work first" too
+    const summarize = (async (input) => {
+      if (input.title === "unread") throw new Error("no summary");
+      const ask = input.title === "none" ? null : { question: "確認しましたか", choices: [], hands: true };
+      return { now: "待ち", next: "", done: [], changes: [], ask, runner: "claude", model: "m" } satisfies OverviewSummary & { runner: "claude"; model: string };
+    }) as typeof summarizeTask;
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: NO_GH, summarize, judge: async () => ({ result: "needs_action" as const, reason: "確認を求めている", runner: "claude" as const, model: "m" }) });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const make = async (title: string, prompt: string) => {
+        const t = c.tasks.create({ cwd: h, title, prompt, runner: "claude" });
+        await waitFor(async () => ["done", "waiting", "error"].includes(c.db.getTask(t.id)!.status));
+        if (c.db.getTask(t.id)!.status === "done") {
+          await waitFor(async () => c.db.getTask(t.id)!.judgingAt === null && (c.db.taskSummary(t.id)?.summary != null || c.db.taskSummary(t.id)?.error != null));
+          c.db.updateTask(t.id, { outcome: "needs_action" });
+        }
+        return t.id;
+      };
+      const ids = { approval: await make("approval", "approve"), question: await make("question", "ask"), granted: await make("granted", "granted"), hands: await make("hands", "bare"), none: await make("none", "bare"), unread: await make("unread", "bare"), failed: await make("failed", "fail") };
+      const lane = ((await fetch(`${b}/api/tasks`).then(j)) as Array<{ id: string }>).filter((t) => taskLane(t as never) === "needs").map((t) => t.id);
+      expect(new Set(lane)).toEqual(new Set(Object.values(ids)));
+      const mine = ((await fetch(`${b}/api/asks`).then(j)) as { asks: Ask[] }).asks.filter((a) => a.needs === "person" && a.state === "open" && a.task);
+      expect(mine).toHaveLength(lane.length);
+      expect(Object.fromEntries(Object.entries(ids).map(([name, id]) => [name, mine.filter((a) => a.task!.id === id).map((a) => a.tier)]))).toEqual({ approval: ["now"], question: ["now"], granted: ["now"], hands: ["hands"], none: ["none"], unread: ["now"], failed: ["now"] });
+      expect(mine.map((a) => a.tier)).toEqual([...mine].map((a) => a.tier).sort((x, y) => ["now", "hands", "none"].indexOf(x!) - ["now", "hands", "none"].indexOf(y!)));
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("tier: a summary made mid-turn after the reply has not read it, so its question stays answerable now, and a start does not make it again", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-tier-mid-"));
+    // the turn ends with a question while its background job runs on, and the job's tool call makes a summary mid-turn
+    const script: AgentEvent[] = [START, { t: "message.delta", role: "assistant", text: "どちらにしますか" }, { t: "background", count: 1, jobs: ["job"] }, END];
+    let later!: (ev: AgentEvent) => void;
+    const adapter: RunnerAdapter = {
+      ...fakeAdapter(script),
+      start: (o, emit) => {
+        later = emit;
+        return fakeAdapter(script, { lingers: true }).start(o, emit);
+      },
+    };
+    const ended: boolean[] = [];
+    const summarize = (async (input) => {
+      ended.push(input.turnEnded);
+      return { ...parseSummary(JSON.stringify({ now: "待ち", ask: null }), input.turnEnded), runner: "claude", model: "m" };
+    }) as typeof summarizeTask;
+    const start = () => startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: NO_GH, summarize, judge: async () => ({ result: "needs_action" as const, reason: "確認を求めている", runner: "claude" as const, model: "m" }) });
+    let c = await start();
+    const tiers = async (id: string) => ((await fetch(`http://127.0.0.1:${c.server.port}/api/asks`).then(j)) as { asks: Ask[] }).asks.filter((a) => a.task?.id === id).map((a) => a.tier);
+    try {
+      const b = `http://127.0.0.1:${c.server.port}`;
+      const res = await fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ overview: { everyToolCalls: 1 } }) });
+      expect(res.status).toBe(200);
+      const { id } = c.tasks.create({ cwd: h, title: "bg", prompt: "bg", runner: "claude" });
+      await waitFor(async () => c.db.getTask(id)!.status === "background" && c.db.taskSummary(id)?.summary != null);
+      const read = c.db.taskSummary(id)!.seq;
+      later({ t: "tool.call", id: "bg1", name: "Read", input: {}, summary: "x" });
+      await waitFor(async () => c.db.taskSummary(id)!.seq > read);
+      expect(ended.at(-1)).toBe(false);
+      later({ t: "background", count: 0 });
+      await waitFor(async () => c.db.getTask(id)!.status === "done" && c.db.getTask(id)!.judgingAt === null);
+      c.db.updateTask(id, { outcome: "needs_action" });
+      expect(await tiers(id)).toEqual(["now"]);
+      await c.stop();
+      const made = ended.length;
+      c = await start();
+      await Bun.sleep(400);
+      expect(ended).toHaveLength(made);
+      expect(await tiers(id)).toEqual(["now"]);
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });

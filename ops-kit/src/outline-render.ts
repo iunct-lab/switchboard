@@ -1,11 +1,12 @@
 /**
  * The HTML page of `ops-kit outline build`: one file with its style inline and no dependency; every value is escaped. Four chapters:
  * what was added since the version of the page before (every change that may add a feature, by name), the structure (the repository's
- * own diagram), the outputs (what each one tells and where, the code that makes it, its settings, timers, changes and files), and
- * what found no place. It holds no name of any product: what it shows is what the version says.
+ * own diagram), the outputs (what each one tells and where, the code that makes it, how one outside the screen works, its
+ * settings, timers, changes and files), and what found no place. It holds no name of any product: what it shows is what the version says.
  */
 import { basename } from "node:path";
 import type { OutlineDetails } from "./outline-details.ts";
+import { flowRows, flowSvg } from "./outline-flow.ts";
 import { AUTO, type Output, type Placement, PLACES, type VersionFiles } from "./outline-place.ts";
 import { esc, framesOf, headKey, type Marks, partsOf, pickFrames, screenSvg } from "./outline-screens.ts";
 import type { Change, Head, Setting, Summary } from "./outline-summary.ts";
@@ -28,6 +29,9 @@ export type PageMaterial = {
   timers: OutlineDetails["timers"];
   /** The screens of the details: what the figures of the outputs are drawn from. */
   screens: OutlineDetails["screens"];
+  /** The lines that write and what starts their files: what the figures of the outputs outside the screen are drawn from. */
+  writes: OutlineDetails["writes"];
+  starts?: OutlineDetails["starts"];
   summary: Summary;
   architectureHtml?: string;
 };
@@ -62,7 +66,10 @@ code{font-size:.85em}
 .tw{overflow-x:auto}
 .figs{display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px;overflow-x:auto;margin:.6em 0}
 .scr{flex:none;font-size:12px}
+.flows{row-gap:24px}
 .scr text{fill:var(--fg)}
+.scr rect.bad{stroke:var(--w);stroke-width:1.5;fill:var(--w-bg)}
+.scr text.bad{fill:var(--w);font-weight:700}
 .scr .name{fill:var(--mute);font-weight:700}
 .scr .folded,.scr .when{fill:var(--mute)}
 .scr .when{font-size:10px}
@@ -79,6 +86,8 @@ const AUTO_LABEL: Record<(typeof AUTO)[number], string> = { auto: "自動", manu
 const OTHER = "そのほか";
 /** How many outputs a feature names, the ones most of its changes touched; the rest is a number (each output's card names the feature). */
 const MAIN_OUTPUTS = 5;
+/** How many files of an output have their figure shown; the rest are folded. */
+const MAIN_FLOWS = 6;
 
 const list = (items: string[], cls = ""): string => (items.length ? `<ul${cls && ` class="${cls}"`}>${items.map((x) => `<li>${x}</li>`).join("")}</ul>` : "");
 const fold = (title: string, body: string): string => `<details><summary>${title}</summary>${body}</details>`;
@@ -143,6 +152,15 @@ export function renderOutline(m: PageMaterial): string {
     if (!picked.length) return "";
     return `<div class="figs">${picked.map((f) => screenSvg(f, marks)).join("")}</div>${others.length ? `<div class="meta">ほかに出る画面: ${others.map(esc).join("、")}</div>` : ""}`;
   };
+  /** How an output received outside the screen works: a figure for each of its files with a line that writes. */
+  const flows = (o: Output, i: number): string => {
+    if (!o.where.some((w) => w !== "画面")) return "";
+    const rows = flowRows(o, m, settings.get(i) ?? []);
+    if (!rows.length) return '<p class="mute">書く行を読み取れなかった</p>';
+    const figs = (own: typeof rows): string => `<div class="figs flows">${own.map(flowSvg).join("")}</div>`;
+    const rest = rows.slice(MAIN_FLOWS);
+    return figs(rows.slice(0, MAIN_FLOWS)) + (rest.length ? fold(`ほか ${rest.length} 件の入口`, figs(rest)) : "");
+  };
   const card = (o: Output, i: number): string => {
     const own = info.filter((x) => x.output === i);
     const timers = m.timers.filter((t) => o.files.includes(t.file));
@@ -161,6 +179,7 @@ export function renderOutline(m: PageMaterial): string {
       `<section class="card output" id="o${i + 1}"><h3>${esc(o.name)} ${autoBadge(o.auto)}${newOutput(o, "この版で新しい")}</h3><p>${esc(o.what)} <span class="mute">受け取る所: ${esc(o.where.join("・"))}</span></p>` +
       (own.length ? `<table><tbody>${own.map((x, k) => `<tr><td class="n">${number(k)}${esc(x.name)} ${autoBadge(x.auto)}<div>${esc(x.what)}</div></td><td>${list(x.heads.map(head))}</td></tr>`).join("")}</tbody></table>` : "") +
       figures(marks) +
+      flows(o, i) +
       `<div class="meta">${meta.join("")}</div></section>`
     );
   };

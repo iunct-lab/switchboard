@@ -11,7 +11,7 @@ import { waitingAskRowsOf, filterTasks, liveCountByWorkspace, openTask, railRows
 
 const task = (id: string, title: string, cwd: string, status: TaskStatus = "done", archivedAt: number | null = null): Task => ({ id, workspaceId: null, title, runner: "claude", cwd, scope: [cwd], status, runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt: 0, queuedAt: null });
 const ids = (ts: Task[]) => ts.map((t) => t.id);
-const all = { q: "", filter: {} as RailFilter, marks: null, now: 1_000_000 };
+const all = { q: "", filter: {} as RailFilter, marks: null, now: 1_000_000, hide: { stall: null, batches: [] } };
 
 const list = [
   task("a", "Fix the Rail", "/work/app"),
@@ -209,7 +209,7 @@ test("waitingAskRowsOf: the rail's 待機中 rows (Tasks and question rows) are 
   const later = { id: "q", kind: "confirmation", needs: "person", state: "open", deferred: "later", task: { id: "x", title: "x" }, pbi: null, workspace: null, source: { label: "", url: null, taskId: "x" }, unblocks: [], waiting: [], questions: [], choices: [], answers: ["confirm", "hold"], conditions: [], blockers: [], grants: [] } as unknown as Ask;
   const f = { ...all, filter: { state: ["waits"] } };
   const rows = filterTasks(tasks, f).length + waitingAskRowsOf(tasks, [later], f).length;
-  expect(rows).toBe(waitingCount(tasks, null, [later], f.now));
+  expect(rows).toBe(waitingCount(tasks, null, [later], f.now, f.hide));
   expect(waitingAskRowsOf(tasks, [later], f)).toHaveLength(1);
   expect(waitingAskRowsOf(tasks, [later], { ...f, filter: {} })).toEqual([]);
   expect(waitingAskRowsOf(tasks, [later], { ...f, filter: { state: ["waits"], archive: ["archived"] } })).toEqual([]);
@@ -234,7 +234,7 @@ test("waitingAskRowsOf: an archived Task the rail holds (after its アーカイ�
   const archived = { ...taskSummary({ ...task("old", "old", "/work/app", "done", 1), outcome: "waits" }) } as TaskSummary;
   const stop = { id: "stop:old", kind: "stop", needs: "auto", state: "open", reason: "depends: pr#5", task: { id: "old", title: "old" }, pbi: null, workspace: null, source: { label: "", url: null, taskId: "old" }, unblocks: [], waiting: [], questions: [], choices: [], answers: [], conditions: [{ key: "pr#5", value: "open", met: false }], blockers: [], grants: [] } as unknown as Ask;
   const f = { ...all, filter: { state: ["waits"] } };
-  const home = waitingRows([], null, [stop], f.now).asks.map((r) => r.key);
+  const home = waitingRows([], null, [stop], f.now, f.hide).asks.map((r) => r.key);
   expect(home).toHaveLength(1);
   expect(waitingAskRowsOf([archived], [stop], f).map((r) => r.key)).toEqual(home);
 });

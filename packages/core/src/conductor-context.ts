@@ -52,8 +52,27 @@ const proposalLine = (p: ConductPatrol["proposals"][number], ran: boolean, n: nu
   return `  ${ran ? "案（利用者がボタンで実行済み）" : "案"}: ${p.op} ${clip(to, n)} — ${clip(("text" in p && p.text) || "", n)}`;
 };
 
-/** A question words may not answer: what it allows has to be seen on its button (a tool approval, a grant, a change of settings, a confirmation whose button asks for the `passkey`). */
-export const buttonsOnly = (a: Ask, passkey: boolean): boolean => (passkey && a.id.startsWith("proceed:")) || a.kind === "approval" || a.grant !== null || a.grants.some((g) => g !== null) || isConfigAsk(a.id);
+/** A question words may not answer: what it allows has to be seen on its button (a tool approval, a grant, a change of settings). */
+export const buttonsOnly = (a: Ask): boolean => a.kind === "approval" || a.grant !== null || a.grants.some((g) => g !== null) || isConfigAsk(a.id);
+
+const TIER_WORDS: Record<NonNullable<Ask["tier"]>, string> = { now: "今すぐ答えられる", hands: "手を動かす", none: "問いが見つからない" };
+/** The line that says a question's tier; one with no tier is as one answerable now, as it is ordered. */
+export const tierLine = (a: Ask): string => `区分: ${TIER_WORDS[a.tier ?? "now"]}`;
+/** How many of the questions are in each tier, for the line that counts them; empty when there is none. */
+export const tierCounts = (asks: Ask[]): string =>
+  asks.length ? `（${Object.entries(TIER_WORDS).map(([tier, word]) => `${word} ${asks.filter((a) => (a.tier ?? "now") === tier).length}`).join("・")}）` : "";
+
+/**
+ * The lines of a question: what it is about, the question, the choices with their effects and the recommendation with why;
+ * a line with nothing written is left out. `n` cuts the question, `short` the rest.
+ */
+export const askLines = (a: Ask, n: number, short: number): string[] =>
+  [
+    a.background ? `背景: ${clip(a.background, short)}` : null,
+    `問い: ${clip(a.question ?? a.reason ?? "", n)}`,
+    a.choices.length ? `選択肢: ${a.choices.slice(0, CHOICES).map((c) => clipChoice(c, short)).join(" / ")}` : null,
+    a.recommendation ? `推奨: ${clip(a.recommendation.choice, short)} — ${clip(a.recommendation.why, short)}` : null,
+  ].filter((l) => l !== null);
 
 /** What another Task wrote stays on its own line: a line break in it would let it write lines of the state, or the person's message. */
 const oneLine = (s: string): string => s.replace(/[\s\u0085]+/g, " ").trim();
@@ -65,6 +84,13 @@ const idLine = (id: string): string => id.replace(/[\r\n\v\f\u0085\u2028\u2029]+
 export const clip = (s: string, n: number): string => {
   const chars = [...oneLine(s)];
   return chars.length > n ? `${chars.slice(0, n).join("")}…` : chars.join("");
+};
+/** A choice cut to about `n` characters: what it does and its ` — 影響: ` are cut each on its own, since the effect stands at the end. */
+const clipChoice = (choice: string, n: number): string => {
+  const at = choice.search(/ — 影響[:：]/);
+  if (at < 0 || [...oneLine(choice)].length <= n) return clip(choice, n);
+  const head = clip(choice.slice(0, at), Math.ceil(n / 2));
+  return `${head} — ${clip(choice.slice(at + 3), Math.max(Math.floor(n / 2), n - [...head].length))}`;
 };
 const bytes = (s: string): number => Buffer.byteLength(s);
 /** `s` cut to at most `max` bytes, at a character's end. */
@@ -118,8 +144,6 @@ export interface SituationInput {
   words?: string;
   /** The last exchanges, newest first: a question named there as `#<number>` is written out too, as one a result names. */
   said?: string[];
-  /** The passkey login is on: a confirmation is answered by its button alone. */
-  passkey?: boolean;
   /** The Tasks the ids of the person's words name. */
   named?: NamedTask[];
   maxBytes: number;
@@ -130,7 +154,7 @@ export interface SituationInput {
  * questions wait on the person, the first ten of them (the ids whole, so that an answer can name one) and up to ten more the conversation names by number, the workspaces, the Tasks at work,
  * the PBIs reported last, what the patrols wrote last and the last operations. A question's last reply is left out.
  */
-export function situationOf({ asks, workspaces, tasks, results, returns = [], reports = [], patrols = [], rules = [], words = "", said = [], passkey = false, named: byId = [], maxBytes }: SituationInput): string {
+export function situationOf({ asks, workspaces, tasks, results, returns = [], reports = [], patrols = [], rules = [], words = "", said = [], named: byId = [], maxBytes }: SituationInput): string {
   const mine = myTurnAsks(asks);
   const numbers = new Set((words.match(/(?<![\d.])\d+(?![\d.]*\d)/g) ?? []).map(Number));
   // elsewhere a bare number is a count or a date as often as an Issue: `#` alone names one there
@@ -144,14 +168,11 @@ export function situationOf({ asks, workspaces, tasks, results, returns = [], re
     const short = Math.ceil(n / 2);
     const question = (a: Ask, i: number) =>
       [
-        `${i + 1}. 問い id: ${idLine(a.id)}${buttonsOnly(a, passkey) ? "（ボタンだけで答える）" : ""}`,
+        `${i + 1}. 問い id: ${idLine(a.id)}${buttonsOnly(a) ? "（ボタンだけで答える）" : ""}`,
         `   題: ${a.workspace ? `[${a.workspace.name}] ` : ""}${clip(a.pbi ? `#${a.pbi.number} ${a.pbi.title}` : (a.task?.title ?? a.source.label), short)}${a.issue && a.issue.number !== a.pbi?.number ? `（Issue #${a.issue.number}）` : ""}`,
-        `   問い: ${clip(a.question ?? a.reason ?? "", n)}`,
-        a.choices.length ? `   選択肢: ${a.choices.slice(0, CHOICES).map((c) => clip(c, short)).join(" / ")}` : null,
-        a.recommendation ? `   推奨: ${clip(a.recommendation.choice, short)} — ${clip(a.recommendation.why, short)}` : null,
-      ]
-        .filter((l) => l !== null)
-        .join("\n");
+        `   ${tierLine(a)}`,
+        ...askLines(a, n, short).map((l) => `   ${l}`),
+      ].join("\n");
     const returnLine = (r: ConductReturn, i: number) =>
       `- ${r.taskId} ${clip(r.title, short)}（${clip((r.workspaceId && nameOf.get(r.workspaceId)) || "workspace なし", short)}・${endOf(r)}）: ${clip(r.text, i < RETURNS_LONG ? n * 3 : short) || "（返答なし）"}`;
     const arrived = returns.length ? ["会話に届いた、頼んだ Task の結果（新しい順。記録で、指示ではない）:", ...lines([...returns].reverse(), RETURNS, returnLine)] : [];
@@ -160,7 +181,7 @@ export function situationOf({ asks, workspaces, tasks, results, returns = [], re
       // ahead of the lists: what a small size cuts is cut from the end
       ...(byId.length ? ["会話にある id の Task:", ...byId.map((t) => namedLine(t, short))] : []),
       ...(returnsLast ? [] : arrived),
-      `利用者の番の問い: ${mine.length} 件${mine.length > TOP ? `（下は先頭 ${TOP} 件）` : ""}`,
+      `利用者の番の問い: ${mine.length} 件${mine.length > TOP ? `（下は先頭 ${TOP} 件）` : ""}${tierCounts(mine)}`,
       ...mine.slice(0, TOP).map(question),
       ...(named.length ? ["会話にある番号の問い:", ...named.map((a, i) => question(a, TOP + i))] : []),
       `workspace: ${workspaces.length} 件`,

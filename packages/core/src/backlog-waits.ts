@@ -152,8 +152,11 @@ export function judgeWaits(w: PbiWait, targetOf: (n: number) => WaitTarget | und
   return { waits, until: w.after ? { at: w.after, met: afterTime(w.after) <= now } : null };
 }
 
+/** The stored targets by number, as the backlog's read looks them up: only the numbers asked are judged. */
+type Targets = Pick<ReadonlyMap<number, WaitTarget>, "get" | "has">;
+
 /** Gives each waiting item its waits with their states (`judgeWaits`), why it waits and the PBI that moves each forward (`pbiOf`). */
-export function withWaits(waiting: Map<BacklogItem, PbiWait>, targets: Map<number, WaitTarget>, issues: Map<number, BacklogIssueData>, now: number, worked: (pbi: number) => boolean = () => true): void {
+export function withWaits(waiting: Map<BacklogItem, PbiWait>, targets: Targets, issues: Map<number, BacklogIssueData>, now: number, worked: (pbi: number) => boolean = () => true): void {
   for (const [i, w] of waiting) {
     const reason = w.overlap ? ("overlap" as const) : ("prerequisite" as const);
     const judged = judgeWaits(w, (n) => targets.get(n), (n) => issues.get(n)?.parent ?? null, worked, now);
@@ -172,7 +175,7 @@ export function withWaits(waiting: Map<BacklogItem, PbiWait>, targets: Map<numbe
  * from being `closable`. A number not stored leaves its line as is. The answers are `pbiProgress`'s again, over the
  * item as it stands now (a Task's open question holds its PBI too).
  */
-export function withConfirmDecisions(items: BacklogItem[], targets: Map<number, WaitTarget>): void {
+export function withConfirmDecisions(items: BacklogItem[], targets: Targets): void {
   for (const i of items) {
     if (i.type !== "pbi") continue;
     let held = false;
@@ -198,7 +201,7 @@ export function withConfirmDecisions(items: BacklogItem[], targets: Map<number, 
  * open Issues' prerequisites — a PBI leading on to its open Tasks' — is a `cycle`. Answers each PBI's open Tasks that can
  * start now: every prerequisite in another PBI or PR met, and none naming one of the PBI's own open Tasks.
  */
-export function withPrereqs(items: BacklogItem[], issues: Map<number, BacklogIssueData>, targets: Map<number, WaitTarget>, released: (oid: string) => boolean | null): Map<number, number[]> {
+export function withPrereqs(items: BacklogItem[], issues: Map<number, BacklogIssueData>, targets: Targets, released: (oid: string) => boolean | null): Map<number, number[]> {
   const named = (n: number) => {
     const i = issues.get(n);
     return i?.state === "OPEN" ? prereqsOf(i.body) : [];

@@ -9,12 +9,16 @@
  *   of its buttons (`actions`).
  * - timers: `setInterval`, a `setTimeout` that arms itself again, the schedule samples, the workflows' crons, systemd timers.
  * - settings: the keys of the settings models and of `ops.config.json`, and the environment variables the daemon reads.
+ * - writes: the lines of the files git has that write, and where to (outline-writes.ts).
+ * - starts: for each of those files, the lines that run it (outline-starts.ts).
  *
  * It finds the forms it knows. A source written in another form is still on the page: `outline build` places every file by itself.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, posix, resolve } from "node:path";
 import { OutlineDetails } from "../ops-kit/src/outline-details.ts";
+import { type RouteCall, startsOf } from "./outline-starts.ts";
+import { writesOf } from "./outline-writes.ts";
 
 const WEB = "apps/web/src";
 const CORE = "packages/core/src";
@@ -132,7 +136,17 @@ export function buildDetails(root: string): OutlineDetails {
           .filter((f) => match.test(f) && !/\.test\.|\.d\.ts$|fixtures/.test(f))
           .sort();
 
-  return OutlineDetails.parse({ title: "Switchboard の全体像", screens: screensOf(), timers: timersOf(), settings: settingsOf() });
+  const files = tracked();
+  const writes = writesOf(root, files);
+  const timers = timersOf();
+  const starts = startsOf(root, files, { of: [...new Set(writes.map((w) => w.file))], timers, calls: callsOf() });
+  return OutlineDetails.parse({ title: "Switchboard の全体像", screens: screensOf(), timers, settings: settingsOf(), writes, starts });
+
+  /** The files git has; none for a folder that is not a checkout. */
+  function tracked(): string[] {
+    const r = Bun.spawnSync(["git", "-C", root, "ls-files", "-z"], { stdout: "pipe", stderr: "ignore" });
+    return r.exitCode === 0 ? r.stdout.toString().split("\0").filter(Boolean) : [];
+  }
 
   function screensOf() {
     const web = new Set(walk(WEB, /\.tsx?$/));
@@ -316,8 +330,8 @@ export function buildDetails(root: string): OutlineDetails {
     return [...reached].filter((f) => f.endsWith(".tsx")).sort().map(screenOf);
   }
 
-  /** The web API functions that read (`api.<name>`), each as the daemon route it asks (its handler's line, or the function's file when no route has the path). */
-  function apiReads(): Map<string, By> {
+  /** The requests of the web API functions (`api.<name>`): the function's line (`at`), the line of the path, the path as asked, and the daemon route when one has it. */
+  function webCalls(): { name: string; file: string; at: number; line: number; path: string; method: string; route?: Route }[] {
     const routes: Route[] = walk(`${CORE}/routes`, /\.ts$/).flatMap((file) =>
       read(file)
         .split("\n")
@@ -326,20 +340,42 @@ export function buildDetails(root: string): OutlineDetails {
           return m ? [{ path: m[1]!, file, line: i + 1 }] : [];
         }),
     );
-    const out = new Map<string, By>();
-    for (const file of walk(`${WEB}/api`, /\.ts$/)) {
+    return walk(`${WEB}/api`, /\.ts$/).flatMap((file) => {
       const s = read(file);
       const starts = [...s.matchAll(/^ {2}(\w+):\s/gm)];
-      starts.forEach((m, i) => {
+      return starts.flatMap((m, i) => {
         const body = s.slice(m.index, starts[i + 1]?.index ?? s.length);
         const url = /[`"](\/(?:api|mcp|ws)[^`"]*)[`"]/.exec(body);
-        if (!url || (/method:\s*"(\w+)"/.exec(body)?.[1] ?? "GET") !== "GET") return;
+        if (!url) return [];
         const path = url[1]!.replace(/\/\$\{[^}]*\}/g, "/:x").split(/\$\{|\?/)[0]!.replace(/\/+$/, "");
-        const route = routeOf(routes, path);
-        out.set(m[1]!, { name: path, file: route?.file ?? file, line: route?.line ?? lineAt(s, m.index) });
+        return [{ name: m[1]!, file, at: lineAt(s, m.index), line: lineAt(s, m.index + url.index), path, method: /method:\s*"(\w+)"/.exec(body)?.[1] ?? "GET", route: routeOf(routes, path) }];
       });
-    }
-    return out;
+    });
+  }
+
+  /** Who asks a route of the daemon (the line of the web API), and who calls a function of the web API that writes (the line of a screen). */
+  function callsOf(): RouteCall[] {
+    const asked = webCalls();
+    const writing = new Map(asked.filter((c) => c.method !== "GET").map((c) => [c.name, c]));
+    const screens = walk(WEB, /\.tsx?$/).filter((f) => !f.startsWith(`${WEB}/api/`));
+    return [
+      ...asked.flatMap((c) => (c.route ? [{ file: c.route.file, line: c.route.line, from: { file: c.file, line: c.line } }] : [])),
+      ...screens.flatMap((file) => {
+        const s = read(file);
+        const lines = s.split("\n");
+        // a call may be cut before its dot
+        return [...s.matchAll(/(?<!\btypeof )\bapi\s*\.(\w+)/g)].flatMap((m) => {
+          const c = writing.get(m[1]!);
+          const line = lineAt(s, m.index + m[0].length);
+          return c && !COMMENT_LINE.test(lines[line - 1]!) ? [{ file: c.file, line: c.line, from: { file, line } }] : [];
+        });
+      }),
+    ];
+  }
+
+  /** The web API functions that read (`api.<name>`), each as the daemon route it asks (its handler's line, or the function's file when no route has the path). */
+  function apiReads(): Map<string, By> {
+    return new Map(webCalls().filter((c) => c.method === "GET").map((c) => [c.name, { name: c.path, file: c.route?.file ?? c.file, line: c.route?.line ?? c.at }]));
   }
 
   function timersOf() {

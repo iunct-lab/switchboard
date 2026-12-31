@@ -139,13 +139,13 @@ export class LedgerQueries extends IssueWorkQueries {
     // the account's name is cut for showing: enough to tell two apart, and never the provider's id
     const quota = this.quotaAll().map((q) => ({ ...currentQuota(q, now), account: q.account.slice(0, ACCOUNT_SHOWN_CHARS) }));
     // where the spend was made: Tasks an uplink brought carry their machine's name, this instance's own have none (null).
-    // A work machine holds only its own rows, so it has the one line; the instance has one per machine, and the totals above are their sum.
+    // One row per machine × billing kind (the screen adds up the kinds it shows); the totals above are their sum.
     const byMachine = this.sqlite
       .query(
-        `SELECT t.machine AS machine,
+        `SELECT t.machine AS machine, l.billing AS billing,
                 COALESCE(SUM(CASE WHEN l.ts >= ?1 THEN l.cost_usd END), 0) AS todayUsd, COALESCE(SUM(l.cost_usd), 0) AS weekUsd,
                 COALESCE(SUM(CASE WHEN l.ts >= ?1 THEN l.billed_usd END), 0) AS billedTodayUsd, COALESCE(SUM(l.billed_usd), 0) AS billedWeekUsd
-         FROM ledger l LEFT JOIN tasks t ON t.id = l.task_id WHERE l.ts >= ?2 GROUP BY t.machine ORDER BY t.machine IS NOT NULL, t.machine`,
+         FROM ledger l LEFT JOIN tasks t ON t.id = l.task_id WHERE l.ts >= ?2 GROUP BY t.machine, l.billing ORDER BY t.machine IS NOT NULL, t.machine, l.billing`,
       )
       .all(dayTs, weekTs) as LedgerSummary["byMachine"];
     const top = this.sqlite

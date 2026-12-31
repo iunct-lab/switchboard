@@ -604,7 +604,7 @@ export function App() {
     return () => clearInterval(id);
   }, [authorized, waitsOnJob]);
   // the questions Home and the rail share: read once here; before the login the read fails, so the login is part of the key
-  const { asks, stall, reread } = useAsksRead({ tasks: live, approvals, stopMarks, stopRev, view: authorized && listed ? view.name : "" });
+  const { asks, stall, batches, reread } = useAsksRead({ tasks: live, approvals, stopMarks, stopRev, view: authorized && listed ? view.name : "" });
   // the whole 要対応 (the rail's line and the header's 「すべて」), whatever the scope: a Workspace's own count and the others' are read from it
   const needsAll = needsTotal(asks, approvals, attentionGroups(live, stopMarks, Date.now()).needs.length);
   // the scope's own view for the rail and Home, filtered once here; the 要対応 line (`needsAll`) and the header's choices stay whole
@@ -840,7 +840,7 @@ export function App() {
       <div className="body">
         {authorized && (
           <>
-        <Rail onFeedback={() => openFeedback()} workspaces={workspaces} tasks={scopedTasks} scope={scope} currentTaskId={view.name === "task" ? view.id : undefined} needs={needsAll} asks={scopedAsks} approvalsOpen={view.name === "approvals"} onApprovals={() => setView({ name: "approvals" })} listOpen={railListOpen} onToggleList={() => setRailListOpen((o) => !o)} onOpenTask={openTaskFromRail} onHome={() => setView({ name: "home" })} onShowArchived={showArchived} terminals={terminals} stopMarks={stopMarks} stopRev={stopRev} />
+        <Rail onFeedback={() => openFeedback()} workspaces={workspaces} tasks={scopedTasks} scope={scope} currentTaskId={view.name === "task" ? view.id : undefined} needs={needsAll} asks={scopedAsks} approvalsOpen={view.name === "approvals"} onApprovals={() => setView({ name: "approvals" })} listOpen={railListOpen} onToggleList={() => setRailListOpen((o) => !o)} onOpenTask={openTaskFromRail} onHome={() => setView({ name: "home" })} onShowArchived={showArchived} terminals={terminals} stall={stall} batches={batches} stopMarks={stopMarks} stopRev={stopRev} />
           <ScopeBand place="bottom" options={scopeChoices} scope={scope} onScope={setScope} live={workspaceCounts} workspace={null} onOpenSettings={openWorkspaceSettings} />
 
         {view.name === "home" && (
@@ -861,6 +861,8 @@ export function App() {
             onError={setError}
             asks={scopedAsks}
             stall={stall}
+            batches={batches}
+            terminals={terminals}
             onAsksChanged={reread}
             approvals={scopedApprovals.map((a) => ({ ...a, taskTitle: live.find((t) => t.id === a.taskId)?.title ?? a.taskTitle }))}
             onApprovalAnswered={(a) => setApprovals((prev) => prev.filter((x) => !(x.taskId === a.taskId && x.id === a.id)))}
@@ -886,6 +888,8 @@ export function App() {
               pty={health?.features?.pty}
               detail={current}
               stopMark={stopMarks?.[currentTask.id] ?? null}
+              asks={asks}
+              onAsksChanged={reread}
               deviceAuth={deviceAuths[currentTask.id]}
               teleport={teleports[currentTask.id]}
               onSend={(text, attachmentIds, seenHeads) => {
@@ -946,7 +950,7 @@ export function App() {
         {view.name === "evals" && <Insights workspaces={workspaces} workspaceScope={scope} runners={health?.runners} onOpenTask={openTask} onRateTask={rateTask} onError={setError} rev={evalsAnyRev} onImprove={improveFromEvals} openReport={view.report} scope={view.artifacts ? "all" : "reports"} onScope={(s) => setView({ name: "evals", artifacts: s === "all" })} onOpenArtifact={(taskId, artifactId) => setView({ name: "task", id: taskId, artifact: artifactId })} page={view.page ?? null} onPage={(id) => setView({ name: "evals", page: id ?? undefined })} onPageGone={() => { replaceNext.current = true; setView({ name: "evals" }); }} />}
         {view.name === "issue" && <IssuePage key={`${view.workspaceId}/${view.number}`} workspaceId={view.workspaceId} number={view.number} workspaces={workspaces} onError={setError} onBack={() => setView({ name: "backlog" })} onOpenTask={openTask} onOpenIssue={(workspaceId, number) => setView({ name: "issue", workspaceId, number })} onOpenChange={openChange} />}
         {view.name === "change" && <ChangePage key={`${view.workspaceId}/changes/${view.number}`} workspaceId={view.workspaceId} number={view.number} onBack={() => setView({ name: "backlog" })} />}
-        {view.name === "backlog" && <Backlog scope={scope} onError={setError} onStarted={(task) => { upsertTask(task); openTask(task.id); }} onOpenTask={openTask} onOpenSchedules={() => setView({ name: "schedules" })} onOpenChange={openChange} />}
+        {view.name === "backlog" && <Backlog scope={scope} drain={health?.promotionDrain} onDrain={(promotionDrain) => setHealth((h) => h && { ...h, promotionDrain })} onError={setError} onStarted={(task) => { upsertTask(task); openTask(task.id); }} onOpenTask={openTask} onOpenSchedules={() => setView({ name: "schedules" })} onOpenChange={openChange} />}
         {view.name === "approvals" && (
           <Approvals
             scope={scope}
