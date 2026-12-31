@@ -93,6 +93,8 @@ export const Ask = z.object({
   issue: z.object({ number: z.number(), url: z.string() }).nullable(),
   task: z.object({ id: z.string(), title: z.string().nullable(), /** The Issue a stage Task works on (`Task.stage.issue`); null for an ordinary Task. */ stageIssue: z.number().nullable().optional() }).nullable(),
   reason: z.string().nullable(),
+  /** What the question is about, as its `**背景**` or the last reply says it; only on one not answered yet. null = not written. */
+  background: z.string().nullable().default(null),
   question: z.string().nullable(),
   choices: z.array(z.string()),
   /** A runner's question tool's questions, answered together by `{ kind: "questions" }`; empty for any other question. */
@@ -116,6 +118,11 @@ export const Ask = z.object({
    * take away still stands in the way, due = a confirmation before its 期日. null = it can be answered now.
    */
   deferred: z.enum(["later", "blocked", "due"]).nullable().default(null),
+  /**
+   * Of a question of the person's turn (`myTurnAsks`): now = it can be answered by reading it, hands = they have to prepare,
+   * do or look at something first, none = no question was found in the last reply. null = not their turn.
+   */
+  tier: z.enum(["now", "hands", "none"]).nullable().default(null),
   /** A confirmation the person answered "違う" that waits to be fixed (answered, with the reason and when it was sent); null = not one. It is shown until the line changes or the PBI's Tasks all close after it. */
   rejected: z.object({ reason: z.string(), at: z.number() }).nullable().default(null),
   /** The kinds of answer it takes; empty = not answered from the screen (automatic, or the runner refused). */

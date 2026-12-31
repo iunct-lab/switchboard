@@ -6,7 +6,7 @@ import { countLabel, fmtMedianDuration, runnerRows } from "../runnerStats.ts";
 import { LedgerSessions } from "./LedgerSessions.tsx";
 import { fmtUsd, OriginTag, pct, RunnerPill } from "./ui.tsx";
 import { jstDay } from "../time.ts";
-import { billingChoices, billingLabel, billingRows, costMark, ledgerReadKey, modelRowKey, rowsFor, type ReadFor } from "../ledgerBilling.ts";
+import { billingChoices, billingLabel, billingRows, costMark, ledgerReadKey, machineRows, modelRowKey, rowsFor, type ReadFor } from "../ledgerBilling.ts";
 import { ledgerRunners, listedRunners, runnerClass } from "../runners.ts";
 import { t } from "../i18n.ts";
 import { insights as m } from "../i18n/insights.ts";
@@ -27,6 +27,7 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
   /** The billing kind picked in 課金 ("" = すべて). Of this screen only: not saved. */
   const [billing, setBilling] = useState<LedgerBilling | "">("");
   const modelRows = billingRows(models ?? [], billing);
+  const machines = machineRows(props.ledger?.byMachine ?? [], billing);
   const readKey = ledgerReadKey(days, billing);
   const daily = rowsFor(dailyRead, readKey);
   const tasks = rowsFor(tasksRead, readKey);
@@ -123,9 +124,9 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
           </div>
         </div>
         {/* only when Tasks of another machine were taken in: one machine looks as it always did */}
-        {(props.ledger?.byMachine.length ?? 0) >= 2 && (
+        {machines.length >= 2 && (
           <div className="kv" style={{ marginTop: 10 }} data-testid="ledger-by-machine">
-            {props.ledger!.byMachine.map((b) => (
+            {machines.map((b) => (
               <Fragment key={b.machine ?? ""}>
                 <span>{b.machine ?? t(m.thisInstance)}</span>
                 <span className="num">{t(m.machineLine, { week: fmtUsd(b.weekUsd), billed: fmtUsd(b.billedWeekUsd), today: fmtUsd(b.todayUsd) })}</span>

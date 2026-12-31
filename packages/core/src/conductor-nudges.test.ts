@@ -165,6 +165,19 @@ function looks() {
   return { look, db, done: (id: string) => db.closeNudge(id, now) };
 }
 
+test("a look started over while the questions are read is the first look: what is already there is not told", async () => {
+  const { look, db } = looks();
+  await look();
+  const lastAsks = { at: 2_500, asks: [ask("approval:t:1", { kind: "approval" }, "t")] };
+  const currentAsks = async () => {
+    await Bun.sleep(1);
+    db.sqlite.query("DELETE FROM settings WHERE key = 'conductor.nudgeLook'").run();
+  };
+  await lookForNudges({ db, broadcast: () => {}, opts: { backlogAutoImport: true, afterCheckMs: 1 }, judgeStop: new AbortController(), lastAsks, currentAsks } as unknown as Parameters<typeof lookForNudges>[0], 3_000);
+  expect(db.getSetting<unknown>("conductor.nudgeLook", null)).toEqual({ at: 2_500, since: 3_000 });
+  expect(shownNudges(db)).toEqual([]);
+});
+
 test("while the Task's status stays, its next question is told once the one before is answered", async () => {
   const { look, done } = looks();
   await look();

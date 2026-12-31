@@ -951,7 +951,7 @@ describe("scheduler approval-window", () => {
       const r = shown(h, busy, now + 4 * hour, later.record);
       expect(r.asks.map((a) => [a.id, a.state])).toEqual([[`notice:promotion:${s.id}@${hold.since}`, "resolved"]]);
     }
-    // the same hold back after a moment without it (promoteWhenIdle clears it before asking again): still one notice
+    // the same hold back after a moment without it (a request not taken clears it until promoteWhenIdle puts it back): still one notice
     const gone = shown(null, 2, now + 4 * hour, later.record);
     const back = shown(hold, 1, now + 4 * hour + 1, gone.record);
     expect(back.asks.map((a) => [a.id, a.state])).toEqual([[`notice:promotion:${s.id}@${hold.since}`, "open"]]);

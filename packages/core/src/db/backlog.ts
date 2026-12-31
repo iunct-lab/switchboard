@@ -374,11 +374,12 @@ export class BacklogQueries extends WorkspaceQueries {
   /**
    * The comment operations of a repository whose words start with `heading`, oldest first: what the app's own answers
    * are read from (backlog-answers.ts, with the answer heading). Sent ones too; the ones taken back are told apart there.
+   * `heading` has four characters or more: its first four are looked up in the backlog_operations_heading index.
    */
   listBacklogAnswerOperations(repo: BacklogRepositoryKey, heading: string): BacklogOperation[] {
     return this.sqlite
-      .query("SELECT * FROM backlog_operations WHERE service = ? AND host = ? AND repository = ? AND kind = 'comment' AND ltrim(json_extract(payload, '$.body'), char(9, 10, 13, 32)) LIKE ? ORDER BY seq")
-      .all(repo.service, repo.host, repo.repository, `${heading}%`)
+      .query("SELECT * FROM backlog_operations WHERE service = ? AND host = ? AND repository = ? AND kind = 'comment' AND substr(ltrim(json_extract(payload, '$.body'), char(9, 10, 13, 32)), 1, 4) = ? AND ltrim(json_extract(payload, '$.body'), char(9, 10, 13, 32)) LIKE ? ORDER BY seq")
+      .all(repo.service, repo.host, repo.repository, heading.slice(0, 4), `${heading}%`)
       .map(rowToBacklogOperation);
   }
 
@@ -409,8 +410,9 @@ export class BacklogQueries extends WorkspaceQueries {
 
   /** The Task that asked for the newest operation on `target` (a draft's `local:` id before it is sent, the service's id after); null = none, or none with a proof. */
   backlogOperationTask(repo: BacklogRepositoryKey, target: string): string | null {
+    // the rows are found by the id's two indexes; `+` keeps the repository's columns from choosing an index that reads all its rows
     const r = this.sqlite
-      .query("SELECT task_id FROM backlog_operations WHERE service = ? AND host = ? AND repository = ? AND (target = ?4 OR remote_id = ?4) ORDER BY seq DESC LIMIT 1")
+      .query("SELECT task_id FROM backlog_operations WHERE seq IN (SELECT seq FROM backlog_operations WHERE target = ?4 UNION SELECT seq FROM backlog_operations WHERE remote_id = ?4) AND +service = ?1 AND +host = ?2 AND +repository = ?3 ORDER BY seq DESC LIMIT 1")
       .get(repo.service, repo.host, repo.repository, target) as { task_id: string | null } | null;
     return r?.task_id ?? null;
   }

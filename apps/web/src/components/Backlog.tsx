@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { Backlog as BacklogData, BacklogAction, BacklogIssuePage, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, GrantHead, GrantHeadsChanged, Task, Workspace } from "@switchboard/protocol";
 import { resolveScope, type Scope } from "../scope.ts"; import { devFlowWorkspaces } from "../workspaceList.ts";
 import { api } from "../api/index.ts";
@@ -6,7 +6,7 @@ import { grantHeadsChanged } from "../api/tasks.ts";
 import { grantHeadLine } from "../asks.ts";
 import { BACKLOG_CHANGED_EVENT, backlogHeading, createWord, decisionQuestion, draftQuestion, syncSummary, githubSyncText, heldIssueText, workspaceErrorGuide } from "../backlogSync.ts";
 import { activeTaskLine, ago, autoByWorkspace, inProgressState, readyPending, startButton, directButton, lastTaskLine, prereqLine, waitChain, waitOwner, waitRef, waitText, waitUrl, type PrereqPart } from "../inProgress.ts";
-import { promotionLine } from "../release.ts";
+import { drainState, promotionLine, type PromotionDrain, type ReleaseStatus } from "../release.ts";
 import { changeStateLabel } from "../changes.ts";
 import { Flow } from "./Flow.tsx";
 import { QueueView, useQueueSave } from "./BacklogQueueView.tsx";
@@ -717,13 +717,14 @@ function ViewPicker(props: { view: BacklogView; onChange: (v: BacklogView) => vo
   );
 }
 
-export function Backlog(props: { /** The header's Workspace scope: a Workspace id, or null for all. */ scope: Scope; onError: (msg: string) => void; onStarted: (task: Task) => void; onOpenTask: (id: string) => void; onOpenSchedules: () => void; onOpenChange: (workspaceId: string, number: number) => void }) {
+export function Backlog(props: { /** The header's Workspace scope: a Workspace id, or null for all. */ scope: Scope; /** The promotion's wait the band shows; `onDrain` gives the app the one read here, so the band and the promotion line show one value. */ drain: PromotionDrain | undefined; onDrain: (drain: PromotionDrain) => void; onError: (msg: string) => void; onStarted: (task: Task) => void; onOpenTask: (id: string) => void; onOpenSchedules: () => void; onOpenChange: (workspaceId: string, number: number) => void }) {
   const [data, setData] = useState<BacklogData | null>(lastBacklog);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState<"open" | "refresh" | null>(null);
   const [starting, setStarting] = useState<number | null>(null);
   const [approvals, setApprovals] = useState(0);
-  const [promotion, setPromotion] = useState<ReturnType<typeof promotionLine>>(null);
+  const [release, setRelease] = useState<ReleaseStatus | null>(null);
+  const promotion = promotionLine({ ...(release ?? { managed: true }), drain: props.drain });
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
   // the rows chosen, in the order chosen: the one place the choice lives (the queue, the bundle and the drive read it); not kept past this screen
   const [selected, setSelected] = useState<BacklogQueueEntry[]>([]);
@@ -781,6 +782,21 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
       })
       .finally(() => setStarting(null));
   };
+  // the wait's state and version, and those of the last release read
+  const waitKeyOf = (d: PromotionDrain | undefined) => { const w = drainState(d); return w ? `${w.state} ${w.tag}` : null; };
+  const waitKey = waitKeyOf(props.drain);
+  const readAt = useRef(waitKey);
+  // an answer without the status (sb-rescue or the daemon did not answer) says nothing of the wait: what is shown stays
+  const readRelease = () =>
+    void api
+      .release()
+      .then((r) => {
+        if (!r.managed) return;
+        readAt.current = waitKeyOf(r.drain);
+        setRelease(r);
+        props.onDrain(r.drain ?? null);
+      })
+      .catch(() => undefined);
   const load = (refresh: boolean) => {
     setBusy(refresh ? "refresh" : "open");
     readHolds();
@@ -796,10 +812,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
       })
       .catch((e) => setQueueFailure(String(e.message ?? e)));
     api.settings().then((st) => setMaxRunners(st.maxRunners), () => setMaxRunners(null));
-    api
-      .release()
-      .then((r) => setPromotion(promotionLine(r)))
-      .catch(() => setPromotion(null));
+    readRelease();
     api
       .backlog(refresh)
       .then((b) => {
@@ -826,6 +839,14 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
       .catch(() => setApprovals(0));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // the wait went on to another state or version (asked for, over, …): the hold read before it is the decision before it
+  useEffect(() => {
+    if (readAt.current === waitKey) return;
+    readAt.current = waitKey;
+    setRelease(null);
+    readRelease();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitKey]);
   // an Issue saved from the instruction form (「自分で書いて保存」) while this screen is open
   useEffect(() => {
     const changed = () => load(false);

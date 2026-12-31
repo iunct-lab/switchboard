@@ -12,7 +12,8 @@ useBacklogDaemon({ get core() { return core; }, set core(v) { core = v; }, get h
 const DAY = 86_400_000;
 // the screens' count function, read from the web app by a computed path: core's type check has no DOM library, which the web app's modules name
 const WEB_ATTENTION = "../../../apps/web/src/attention.ts";
-const { waitingCount } = (await import(WEB_ATTENTION)) as { waitingCount: (tasks: TaskListItem[], marks: Record<string, TaskStopMark> | null, asks: Ask[], now: number) => number };
+const { waitingCount } = (await import(WEB_ATTENTION)) as { waitingCount: (tasks: TaskListItem[], marks: Record<string, TaskStopMark> | null, asks: Ask[], now: number, hide: { stall: Ask | null; batches: [] }) => number };
+const SHOWN = { stall: null, batches: [] as [] };
 const SCRIPT: AgentEvent[] = [{ t: "session.start", runner: "claude", runnerSessionId: "sess-l", cwd: "/tmp" }, { t: "session.end", status: "ok", summary: "done" }];
 
 // The three mouths the screens read: /api/tasks (each Task with its stop mark), /api/tasks/stops and /api/asks. A Task the
@@ -55,8 +56,8 @@ test("a normal wait is 待機中 with no question, a wait past its limit or with
   expect(openFor(met)[0]).toMatchObject({ id: expect.stringContaining(`waitmet:${met}:`), kind: "wait", needs: "person", choices: ["続ける", "片づける"], answers: ["choice"] });
 
   // the one number Home and the 判断待ち screen share: the normal wait only — its own depends stop and the over and met ones' are their Tasks' rows
-  expect(waitingCount(tasks, marks, asks, at)).toBe(1);
+  expect(waitingCount(tasks, marks, asks, at, SHOWN)).toBe(1);
   // a question put off with あとで is a row of 待機中 of its own
   const later = { ...openFor(over)[0]!, id: "later", kind: "confirmation", needs: "person", deferred: "later", task: { id: "other", title: "other" }, source: { label: "", url: null, taskId: "other" } } as Ask;
-  expect(waitingCount(tasks, marks, [...asks, later], at)).toBe(2);
+  expect(waitingCount(tasks, marks, [...asks, later], at, SHOWN)).toBe(2);
 });

@@ -56,8 +56,8 @@ export const LedgerSummary = z.object({
    * of the account (a hash; "" = unknown), enough to tell two accounts of one runner apart — never the provider's id.
    */
   quota: z.array(z.object({ runner: RunnerId, account: z.string(), window: z.string(), utilization: z.number(), resetsAt: z.number(), ts: z.number() })),
-  /** The week's and today's spend by the machine the Task ran on (null = this instance). One row on a machine that holds only its own Tasks; the totals above are the sum. */
-  byMachine: z.array(z.object({ machine: z.string().nullable(), todayUsd: z.number(), weekUsd: z.number(), billedTodayUsd: z.number(), billedWeekUsd: z.number() })),
+  /** The week's and today's spend by the machine the Task ran on (null = this instance) × billing kind: one row per pair that has usage. The totals above are the sum. */
+  byMachine: z.array(z.object({ machine: z.string().nullable(), billing: LedgerBilling, todayUsd: z.number(), weekUsd: z.number(), billedTodayUsd: z.number(), billedWeekUsd: z.number() })),
   topTasks: z.array(z.object({ taskId: z.string(), title: z.string(), runner: RunnerId, costUsd: z.number(), tokens: z.number() })),
   /** null while it cannot be read. */
   github: GithubBudget.nullable(),

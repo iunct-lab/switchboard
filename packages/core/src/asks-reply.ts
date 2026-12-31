@@ -1,6 +1,6 @@
 import type { Ask, Task } from "@switchboard/protocol";
 import { taskLane } from "@switchboard/protocol";
-import { answersOf, lastReplyOf, REPLY_SOURCE_LABEL, safeReplyChoices, unanswered, type SummaryAsk } from "./asks.ts";
+import { answersOf, lastReplyOf, REPLY_SOURCE_LABEL, safeRecommendation, safeReplyChoices, unanswered, type SummaryAsk } from "./asks.ts";
 
 export { safeReplyChoices };
 
@@ -17,14 +17,14 @@ export interface ReplyAskInput {
   /** A Task's last reply (the newest `session.end`'s summary). */
   lastReply: (taskId: string) => string | null;
   workspaceName: (id: string) => string | null;
-  /** The question and choices read from a Task's last reply (the summary's `ask`, while that reply is the Task's last word); null = none. */
+  /** The question, choices, background and recommendation read from a Task's last reply (the summary's `ask`, while that reply is the Task's last word); null = none. */
   summaryAsk: (taskId: string) => SummaryAsk | null;
 }
 
 /**
  * A line for each Task that needs the person ({@link taskLane} `needs`) and has no question of its own: no open or held
  * question for the person on its own id, or on its stage Issue, and no newer stage Task of that Issue that took it over.
- * The question is the one read from the last reply (with its choices) when there is one, else the one-line reason the Task was judged by, or "返事待ち". Nothing is stored: it is made each time, and the
+ * The question is the one read from the last reply (with its choices, and its background and recommendation where written) when there is one, else the one-line reason the Task was judged by, or "返事待ち". Nothing is stored: it is made each time, and the
  * reply goes to the Task as any check's does. Tasks of one stop series are one line, the newest Task's. Archived Tasks and
  * another machine's Tasks make no line (the callers' lists are not all filtered on either).
  */
@@ -71,7 +71,8 @@ export function replyAsks(input: ReplyAskInput): Ask[] {
       reason: t.status === "error" || t.outcome === "failed" ? "失敗" : "返事待ち",
       question: read?.question ?? t.judgedReason ?? "返事待ち",
       choices: read ? safeReplyChoices(read.choices) : [],
-      recommendation: null,
+      background: read?.background ?? null,
+      recommendation: read ? safeRecommendation(read) : null,
       next: `Task「${t.title}」の続き`,
       source: { label: read ? REPLY_SOURCE_LABEL : "Task の会話", url: null, taskId: t.id },
       route: "task",

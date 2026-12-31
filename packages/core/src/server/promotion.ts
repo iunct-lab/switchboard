@@ -397,20 +397,24 @@ export const askPromotion = (sc: Pick<ServerContext, "promotionAsking" | "promot
  * or was not taken while new starts are still held, it is tried again shortly: nothing runs and nothing may start, so
  * no later turn's end would come to try it.
  */
-export const promoteWhenIdle = (sc: Pick<ServerContext, "promotionHold" | "drainBusy" | "metaWorkspace" | "askPromotion" | "scheduler" | "promotionDrain" | "idleRetry" | "opts" | "stopped" | "promoteWhenIdle">) => {
+export const promoteWhenIdle = (sc: Pick<ServerContext, "promotionHold" | "promotionAsking" | "drainBusy" | "metaWorkspace" | "askPromotion" | "scheduler" | "promotionDrain" | "idleRetry" | "opts" | "stopped" | "promoteWhenIdle">) => {
   // a hold for room on the disk is not one a Task ending changes: the interval check asks once the room is back
   if (!sc.promotionHold || sc.promotionHold.failed || sc.promotionHold.disk || sc.drainBusy() > 0) return;
   if (!sc.metaWorkspace()) return;
-  const was = sc.promotionHold;
-  sc.promotionHold = null; // before the await: a second Task ending meanwhile does not ask again
+  // the ask under way is already waited for from here: another Task ending meanwhile adds no second line and no second retry
+  if (sc.promotionAsking?.whenIdle) return;
+  const was = sc.promotionHold; // stays while the ask is under way: the screen and 判断待ち read it
   const after = () => {
     const d = sc.promotionDrain;
-    if (sc.stopped || sc.promotionHold || !(d?.state === "drain" && d.lifted === undefined) || sc.idleRetry) return;
+    // the same hold = nothing was decided; none = the promotion was asked for, and the drain says whether it was not taken; a new hold = decided to wait
+    if (sc.stopped || (sc.promotionHold && sc.promotionHold !== was) || !(d?.state === "drain" && d.lifted === undefined) || sc.idleRetry) return;
     sc.promotionHold = was;
     sc.idleRetry = setTimeout(() => { sc.idleRetry = null; if (!sc.stopped) sc.promoteWhenIdle(); }, sc.opts.promotionIdleRetryMs ?? 10_000);
     sc.idleRetry.unref();
   };
-  void sc.askPromotion("idle").then((why) => { if (why) sc.scheduler.note(`バックログを進める: Task が空いたので ${why}`); }, () => undefined).then(after);
+  const asked = sc.askPromotion("idle");
+  if (sc.promotionAsking) sc.promotionAsking.whenIdle = true;
+  void asked.then((why) => { if (why) sc.scheduler.note(`バックログを進める: Task が空いたので ${why}`); }, () => undefined).then(after);
 };
 
 export const armPromotionCheck = (sc: Pick<ServerContext, "cfg" | "promotionTimer" | "opts" | "settings" | "nextPromotionCheckAt" | "armPromotionCheck" | "askPromotion" | "lastCheck" | "scheduler" | "updatePressed" | "stopped">) => {
@@ -441,8 +445,8 @@ export function setupPromotion(sc: Pick<ServerContextInit, "askedWatch" | "idleR
    * Why the last promotionFirst held the newest tag: Tasks running (asked again once they end) or a tag that
    * failed. Memory only: a restart forgets it and the next firing makes it again. `GET /api/daemon/release` shows it.
    * That it waited is kept in `promotion_decisions`.
-   * `since`: when it began to hold that tag, kept while the same tag is held (promoteWhenIdle clears the hold
-   * before it asks again, so the first sight is kept apart in `heldSince`).
+   * `since`: when it began to hold that tag, kept while the same tag is held (a promotion that was asked for and not
+   * taken clears the hold until promoteWhenIdle puts it back, so the first sight is kept apart in `heldSince`).
    */
   sc.promotionHold = null;
   sc.heldSince = null;

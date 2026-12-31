@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { peersOf, taskLane, type Ask, type TaskStopMark, type TaskSummary, type TerminalStatus, type Workspace } from "@switchboard/protocol";
+import { peersOf, type Ask, type AskBatch, type TaskStopMark, type TaskSummary, type TerminalStatus, type Workspace } from "@switchboard/protocol";
 import type { Scope } from "../scope.ts";
 import { IssueLink } from "./BacklogOwner.tsx";
 import { MachineTag, OriginTag, BackgroundTag, ResumeTag, ShadowTag, WaitTag } from "./ui.tsx";
-import { outcomeLabel, terminalMark, waitingRows, waitOwnerLine, waitText } from "../attention.ts";
+import { outcomeLabel, runningTasks, terminalMark, waitingRows, waitOwnerLine, waitText } from "../attention.ts";
 import { deferredRowLine, waitRowTarget } from "../asks.ts";
 import { taskTimes } from "../inProgress.ts";
 import { dotClass, filterTasks, PAGE, RAIL_RECENT_SHOWN, railRows, taskDot, waitingAskRowsOf, waitPartLine, waitParts, type WaitPart } from "../taskList.ts";
@@ -31,7 +31,7 @@ function TerminalMark(props: { status: TerminalStatus | undefined }) {
   return mark && <span className={mark.className}>{mark.text}</span>;
 }
 
-export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; currentTaskId?: string; needs: number; scope: Scope; /** the questions Home reads (`useAsksRead`); the 待機中 filter's question rows are drawn from them */ asks: Ask[] | null; approvalsOpen: boolean; onApprovals: () => void; listOpen: boolean; onToggleList: () => void; onOpenTask: (id: string) => void; onHome: () => void; onFeedback: () => void; onShowArchived: () => void; terminals: Record<string, TerminalStatus>; stopMarks: Record<string, TaskStopMark> | null; /** moves on each stop record (`App`) */ stopRev?: number }) {
+export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; currentTaskId?: string; needs: number; scope: Scope; /** the questions Home reads (`useAsksRead`); the 待機中 filter's question rows are drawn from them */ asks: Ask[] | null; /** the stalled queue's notice and the batches among them: not 待機中 (`countedAsks`) */ stall: Ask | null; batches: AskBatch[]; approvalsOpen: boolean; onApprovals: () => void; listOpen: boolean; onToggleList: () => void; onOpenTask: (id: string) => void; onHome: () => void; onFeedback: () => void; onShowArchived: () => void; terminals: Record<string, TerminalStatus>; stopMarks: Record<string, TaskStopMark> | null; /** moves on each stop record (`App`) */ stopRev?: number }) {
   // the Tasks group: searched and filtered in what the page holds, drawn PAGE rows at a time
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<RailFilter>(() => loadRailFilter(railStore()));
@@ -65,14 +65,15 @@ export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; cur
   };
   const matched = filterTasks(props.tasks, { q, filter, marks: props.stopMarks, now });
   const { rows, paged } = railRows(matched, { q, filter, all });
-  const askRows = waitingAskRowsOf(props.tasks, props.asks ?? [], { q, filter, marks: props.stopMarks, now });
+  const hide = { stall: props.stall, batches: props.batches };
+  const askRows = waitingAskRowsOf(props.tasks, props.asks ?? [], { q, filter, marks: props.stopMarks, now, hide });
   const chips = railFilterChips(filter);
   // the groups above and the counts leave the archived ones out
   const live = props.tasks.filter((t) => t.archivedAt === null);
   // 待機中 as Home counts it (`waitingRows`): a Task past its wait's limit is 要対応 and is not one of these
-  const waits = waitingRows(live, props.stopMarks, props.asks ?? [], now);
+  const waits = waitingRows(live, props.stopMarks, props.asks ?? [], now, hide);
   const waitingTotal = waits.tasks.length + waits.asks.length;
-  const active = live.filter((t) => taskLane(t) === "active" || props.terminals[t.id] === "waiting");
+  const active = runningTasks(live, props.terminals);
   return (
     <aside className={`rail ${props.listOpen ? "open" : ""}`}>
       <button className={`it rail-approvals ${props.approvalsOpen ? "on" : ""}`} onClick={props.onApprovals} title={t(home.approvalsTitle)}>

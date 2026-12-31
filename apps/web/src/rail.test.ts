@@ -11,7 +11,7 @@ import { approvalsInScope, asksInScope, scopeOptions, tasksInScope } from "./sco
 const needy = (id: string): TaskSummary => taskSummary({ id, workspaceId: null, title: `title-${id}`, runner: "claude", cwd: "/w", scope: ["/w"], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "needs_action", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt: 0, queuedAt: null } as Task);
 
 const draw = (tasks: TaskSummary[], needs: number, stopMarks: Record<string, TaskStopMark> | null = null) =>
-  renderToStaticMarkup(createElement(Rail, { workspaces: [], scope: null, tasks, approvalsOpen: false, needs, asks: null, onApprovals: () => undefined, listOpen: true, onToggleList: () => undefined, onOpenTask: () => undefined, onHome: () => undefined, onFeedback: () => undefined, onShowArchived: () => undefined, terminals: {}, stopMarks }));
+  renderToStaticMarkup(createElement(Rail, { workspaces: [], scope: null, tasks, approvalsOpen: false, needs, asks: null, onApprovals: () => undefined, listOpen: true, onToggleList: () => undefined, onOpenTask: () => undefined, onHome: () => undefined, onFeedback: () => undefined, onShowArchived: () => undefined, terminals: {}, stall: null, batches: [], stopMarks }));
 
 test("rail: 19 Tasks needing the person are one 要対応 line with Home's count, not a row each", () => {
   const tasks = Array.from({ length: 19 }, (_, i) => needy(`n${i}`));
@@ -56,7 +56,7 @@ test("rail: 9 Tasks of 待機中 are 5 rows with 「ほか 4 件」, each with w
 test("rail: a PBI's wait row with its last stage Task is a button, not a link to GitHub; one without a Task is a link to the PBI's page in the app", () => {
   const pbi = { number: 6, title: "待つ PBI", url: "https://github.com/o/r/issues/6" };
   const wait = (id: string, taskId: string | null): Ask => ({ id, kind: "wait", needs: "auto", state: "open", at: 1, changedAt: 1, workspace: { id: "ws_a", name: "a" }, pbi, issue: null, task: null, reason: "PR #5 の完了待ち", question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null, source: { label: "#6 の /pbi-complete の release", url: null, taskId }, route: "none", conditions: [], answers: [], place: null, blockers: [], resume: null, subject: null, policy: { scopes: [], note: null, defaults: null, applied: null, previous: null }, unblocks: [], waiting: [], priority: null } as Ask);
-  const drawAsks = (asks: Ask[]) => renderToStaticMarkup(createElement(Rail, { workspaces: [], scope: null, tasks: [needy("x")], approvalsOpen: false, needs: 0, asks, onApprovals: () => undefined, listOpen: true, onToggleList: () => undefined, onOpenTask: () => undefined, onHome: () => undefined, onFeedback: () => undefined, onShowArchived: () => undefined, terminals: {}, stopMarks: null }));
+  const drawAsks = (asks: Ask[]) => renderToStaticMarkup(createElement(Rail, { workspaces: [], scope: null, tasks: [needy("x")], approvalsOpen: false, needs: 0, asks, onApprovals: () => undefined, listOpen: true, onToggleList: () => undefined, onOpenTask: () => undefined, onHome: () => undefined, onFeedback: () => undefined, onShowArchived: () => undefined, terminals: {}, stall: null, batches: [], stopMarks: null }));
   const section = (html: string) => html.slice(html.indexOf(">待機中 · "), html.indexOf(">Tasks<"));
   const withTask = section(drawAsks([wait("w1", "t_last")]));
   expect(withTask).toContain('title="#6 待つ PBI"');
@@ -91,7 +91,7 @@ test("rail: with one Workspace as the scope, Running, 待機中 and Tasks hold o
   const total = scopeOptions(workspaces, [], approvals, 0)[0]!.count;
   expect(total).toBe(3);
   expect(approvalsInScope(approvals, all, scope).length).toBe(1);
-  const html = renderToStaticMarkup(createElement(Rail, { workspaces, scope, tasks: tasksInScope(all, scope), needs: total, asks: asksInScope([], scope), approvalsOpen: false, onApprovals: () => undefined, listOpen: true, onToggleList: () => undefined, onOpenTask: () => undefined, onHome: () => undefined, onFeedback: () => undefined, onShowArchived: () => undefined, terminals: {}, stopMarks: null }));
+  const html = renderToStaticMarkup(createElement(Rail, { workspaces, scope, tasks: tasksInScope(all, scope), needs: total, asks: asksInScope([], scope), approvalsOpen: false, onApprovals: () => undefined, listOpen: true, onToggleList: () => undefined, onOpenTask: () => undefined, onHome: () => undefined, onFeedback: () => undefined, onShowArchived: () => undefined, terminals: {}, stall: null, batches: [], stopMarks: null }));
   for (const id of ["a1", "a2", "a3"]) expect(html).toContain(`title-${id}`);
   for (const id of ["b1", "b2", "b3"]) expect(html).not.toContain(`title-${id}`);
   expect(html).toMatch(/rail-approvals[^>]*>.*?要対応<\/span><span class="badge">3<\/span>/);

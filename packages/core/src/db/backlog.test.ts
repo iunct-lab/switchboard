@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BacklogCommentData, BacklogIssueData, BacklogSource } from "@switchboard/protocol";
-import { ANSWER_HEADING } from "../backlog-comments.ts";
+import { ANSWER_HEADING, DECISION_HEADING } from "../backlog-comments.ts";
 import { storedAnswers } from "../backlog-answers.ts";
 import { buildBacklogExport } from "../backlog-export.ts";
 import { screenAnswer } from "../backlog-edit.ts";
@@ -153,4 +153,53 @@ test("the keep time is 7 days, or SWITCHBOARD_BACKLOG_SENT_KEEP_DAYS when that i
   expect(backlogSentKeepMs({})).toBe(7 * DAY);
   expect(backlogSentKeepMs({ SWITCHBOARD_BACKLOG_SENT_KEEP_DAYS: "2" })).toBe(2 * DAY);
   for (const bad of ["0", "-3", "x", ""]) expect(backlogSentKeepMs({ SWITCHBOARD_BACKLOG_SENT_KEEP_DAYS: bad })).toBe(7 * DAY);
+});
+
+/** The query plan of each statement `read` prepares, joined into one string per statement. */
+function plansOf(read: () => unknown): string[] {
+  const spy = spyOn(db.sqlite, "query");
+  let sqls: string[];
+  try {
+    read();
+    sqls = spy.mock.calls.map((c) => String(c[0]));
+  } finally {
+    spy.mockRestore();
+  }
+  return sqls.map((sql) => (db.sqlite.query(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map((r) => r.detail).join("\n"));
+}
+
+test("the reads every list and ask makes go through their indexes", () => {
+  // by rowid from the two id indexes, not through an index that reads every row of the repository
+  const [task] = plansOf(() => db.backlogOperationTask(REPO, "C_2"));
+  expect(task).toContain("SEARCH backlog_operations USING INTEGER PRIMARY KEY");
+  expect(task).toContain("backlog_operations_target_id (target=?)");
+  expect(task).toContain("backlog_operations_remote_id (remote_id=?)");
+  expect(plansOf(() => db.listBacklogAnswerOperations(REPO, ANSWER_HEADING))[0]).toContain("USING INDEX backlog_operations_heading (service=? AND host=? AND repository=? AND <expr>=?)");
+  expect(plansOf(() => db.listBacklogCreateTargets(REPO))[0]).toContain("USING COVERING INDEX backlog_operations_create (");
+  expect(plansOf(() => db.recentJobSpans("local-ci", 0, 50))[0]).toContain("USING INDEX jobs_kind_ended (");
+});
+
+test("the Task of a target is the newest operation's, by the id before and after it is sent, in that repository only", () => {
+  op(OLD, { id: "c", kind: "comment", targetKind: "comment", target: "local:c", issue: "I_12", payload: { body: "一言" }, taskId: "t-1" });
+  expect(db.backlogOperationTask(REPO, "local:c")).toBe("t-1");
+  // sent, with no record read back: the row keeps the draft's id as its target and has the service's beside it
+  db.setBacklogOperationResult("c", { status: "done", remoteId: "C_9" }, OLD);
+  expect(db.backlogOperationTask(REPO, "local:c")).toBe("t-1");
+  expect(db.backlogOperationTask(REPO, "C_9")).toBe("t-1");
+  // a newer operation that names the id GitHub gave wins over the older one that only got it back
+  op(FRESH, { id: "c2", kind: "comment", targetKind: "comment", target: "C_9", issue: "I_12", payload: { body: "直し" }, taskId: "t-2" });
+  expect(db.backlogOperationTask(REPO, "C_9")).toBe("t-2");
+  // the same ids in another repository are not this one's
+  const other = { ...REPO, repository: "acme/other" };
+  db.applyBacklogEdit(other, { records: [], operations: [{ id: "o", issue: "I_12", targetKind: "comment", target: "C_9", kind: "comment", payload: { body: "別" }, taskId: "t-other" }] }, FRESH);
+  expect(db.backlogOperationTask(REPO, "C_9")).toBe("t-2");
+  expect(db.backlogOperationTask(other, "C_9")).toBe("t-other");
+  expect(db.backlogOperationTask(other, "local:c")).toBeNull();
+});
+
+test("the comment operations of a heading are those whose words start with it, after leading white space", () => {
+  for (const [id, body] of [["a", "## 回答\n\nはい"], ["b", " \n\t## 回答\n\nいいえ"], ["c", "## 回\n\n別の見出し"], ["d", "## 判断待ち\n\n問い"], ["e", "前置き\n## 回答"]] as const)
+    op(OLD, { id, kind: "comment", targetKind: "comment", target: `local:${id}`, issue: "I_12", payload: { body } });
+  expect(db.listBacklogAnswerOperations(REPO, ANSWER_HEADING).map((o) => o.id)).toEqual(["a", "b"]);
+  expect(db.listBacklogAnswerOperations(REPO, DECISION_HEADING).map((o) => o.id)).toEqual(["d"]);
 });

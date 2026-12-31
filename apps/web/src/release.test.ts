@@ -67,6 +67,41 @@ test("promotion: the backlog line says which tag waits for how many Tasks, or wh
   expect(promotionLine(null)).toBeNull();
 });
 
+test("promotion: while Tasks are waited for and after the ask, the backlog line is made from the drain the band reads — the same version and state", async () => {
+  const { drainBanner, promotionLine } = await import("./release.ts");
+  const since = Date.UTC(2030, 0, 1);
+  const managed = { managed: true, rescuePage: "/rescue/" };
+  // the hold is what the last decision said, of an older version; no Task is left to count
+  const hold = { tag: "v1.1.0", failed: false, reason: "1 件の Task が動いているので v1.1.0 の昇格を待つ", busyTasks: 0 };
+  const asked = { tag: "v1.2.0", since, asked: since + 5, queued: 0 };
+  const askedLine = { text: "v1.2.0 の昇格中。新しいターンは再起動後に始まります", link: null };
+  expect(promotionLine({ ...managed, hold, drain: asked })).toEqual(askedLine);
+  expect(drainBanner(asked, since + 10)?.line).toBe(askedLine.text);
+  // asked by hand: the hold may be none, a failed tag or not about Tasks, and the restart under way is still what both say
+  for (const other of [null, { ...hold, failed: true }, { ...hold, tasks: false }]) expect(promotionLine({ ...managed, hold: other, drain: asked })).toEqual(askedLine);
+
+  const waiting = { tag: "v1.2.0", since, limitMs: 60 * 60_000, tasks: 2, queued: 0 };
+  const waitingLine = { text: "v1.2.0 の昇格待ち: 動いている・待っている Task 2 件が終わると入る", link: null };
+  expect(promotionLine({ ...managed, hold, drain: waiting })).toEqual(waitingLine);
+  expect(promotionLine({ ...managed, hold: null, drain: waiting })).toEqual(waitingLine);
+  expect(drainBanner(waiting, since)?.line).toStartWith("v1.2.0 の昇格待ち");
+  expect(drainBanner(waiting, since)?.detail).toContain("Task 2 件");
+
+  // no Task is left and the restart is yet to be asked for: the band's line, not a count of 0
+  expect(promotionLine({ ...managed, hold, drain: { ...waiting, tasks: 0 } })?.text).toBe(drainBanner({ ...waiting, tasks: 0 }, since)!.line);
+
+  const expired = { expired: { tag: "v1.2.0", at: since + 60 * 60_000, since, tasks: 1 } };
+  const expiredLine = { text: "v1.2.0 の昇格待ち。新しいターンはもう止めていません", link: null };
+  expect(promotionLine({ ...managed, hold, drain: expired })).toEqual(expiredLine);
+  expect(drainBanner(expired, since + 75 * 60_000)?.line).toBe(expiredLine.text);
+
+  // what is not about Tasks stays the hold's to say, though Tasks are waited for too
+  for (const drain of [waiting, expired]) {
+    expect(promotionLine({ ...managed, hold: { ...hold, failed: true }, drain })).toEqual({ text: "昇格に失敗した版のまま: v1.1.0", link: "/rescue/" });
+    expect(promotionLine({ ...managed, hold: { ...hold, tasks: false, reason: "sb-rescue が promote の最中なので v1.2.0 の昇格を待つ" }, drain })).toEqual({ text: "sb-rescue が promote の最中なので v1.2.0 の昇格を待つ", link: null });
+  }
+});
+
 const managed = { managed: true, head: "b".repeat(40), headSubject: "feat: x", current: "a".repeat(40), ahead: 1, busyTasks: 0, busy: null, history: [] } as const;
 
 test("panel: outside sb-rescue there is one line and no button", async () => {
@@ -276,6 +311,14 @@ describe("release review", () => {
     expect(texts(p)).toContain("確認が終わるまで、この版には上がりません");
     expect(p.canPromote).toBe(false);
     expect(p.release).toEqual({ tag: "v0.9.0", state: "running", confirm: null, pressNeedsCheck: false, at: Date.UTC(2030, 0, 1, 0, 5) });
+  });
+
+  test("an asked restart is the hold line of the card, and it is no warning whatever the last decision said", async () => {
+    const drain = { tag: "v0.9.0", since: 0, asked: 1, queued: 0 };
+    const failed = { tag: "v0.9.0", failed: true, reason: "r", busyTasks: 0 };
+    const p = await panel({ check: check({ state: "ok" }), hold: failed, drain });
+    expect(p.lines).toContainEqual({ text: "v0.9.0 の昇格中。新しいターンは再起動後に始まります", warn: false });
+    expect(texts(p).some((x) => x.includes("昇格に失敗した版"))).toBe(false);
   });
 
   test("a check that could not be started says why: the hold's own reason is a line of the card, although no check has a state", async () => {

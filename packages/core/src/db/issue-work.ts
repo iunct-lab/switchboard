@@ -221,9 +221,40 @@ export const turnTimesSql = (n: number): string =>
  * some rows are gone, so an aborted turn there can read shorter than it ran, never longer.) The last `session.start` with no row
  * after it is the turn running now (`openSince`, its start time). A `session.start` followed by another `session.start` never ended,
  * so it is not counted. `turns` is the number of closed turns. A Task with no `session.start` has no entry. Reads only.
+ * A Task's time is kept, and read again only when it has a newer `session.start` / `session.end` or its conversation was archived
+ * since (the archive takes rows an aborted turn may run to). The answer is a copy.
  */
-export function turnTimes(sqlite: Database, taskIds: string[]): Map<string, { runMs: number; turns: number; openSince: number | null }> {
-  const out = new Map<string, { runMs: number; turns: number; openSince: number | null }>();
+export function turnTimes(sqlite: Database, taskIds: string[]): Map<string, TurnTime> {
+  const out = new Map<string, TurnTime>();
+  if (taskIds.length === 0) return out;
+  let kept = keptTimes.get(sqlite);
+  if (!kept) keptTimes.set(sqlite, (kept = new Map()));
+  // the WHERE is the events_session index's, word for word (turnTimesSql)
+  const lasts = sqlite
+    .query(
+      `SELECT task_id AS taskId, MAX(seq) AS seq, (SELECT events_archived_at FROM tasks WHERE id = events.task_id) AS archivedAt
+       FROM events WHERE task_id IN (${taskIds.map(() => "?").join(",")}) AND substr(json, 1, 16) IN ('{"t":"session.st', '{"t":"session.en') GROUP BY task_id`,
+    )
+    .all(...taskIds) as Array<{ taskId: string; seq: number; archivedAt: number | null }>;
+  const changed = lasts.filter((l) => {
+    const k = kept.get(l.taskId);
+    return !k || k.seq !== l.seq || k.archivedAt !== l.archivedAt;
+  });
+  const read = readTurnTimes(sqlite, changed.map((l) => l.taskId));
+  for (const l of changed) kept.set(l.taskId, { seq: l.seq, archivedAt: l.archivedAt, time: read.get(l.taskId) });
+  for (const l of lasts) {
+    const time = kept.get(l.taskId)!.time;
+    if (time) out.set(l.taskId, { ...time });
+  }
+  return out;
+}
+
+type TurnTime = { runMs: number; turns: number; openSince: number | null };
+/** What `turnTimes` read, per database and Task, with what it read it at. */
+const keptTimes = new WeakMap<Database, Map<string, { seq: number; archivedAt: number | null; time: TurnTime | undefined }>>();
+
+function readTurnTimes(sqlite: Database, taskIds: string[]): Map<string, TurnTime> {
+  const out = new Map<string, TurnTime>();
   if (taskIds.length === 0) return out;
   const rows = sqlite.query(turnTimesSql(taskIds.length)).all(...taskIds) as Array<{ taskId: string; ts: number; kind: string; nextKind: string | null; nextTs: number | null; nextSeq: number | null; nextAborted: number | null }>;
   // the restart also closes the permissions left open, right before the end it writes: those rows are not the runner's either

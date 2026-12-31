@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { choiceKey, ConductOp, isRecommendedChoice, myTurnAsks, type AgentEvent, type Ask, type AskAnswer, type AskAnswerResult, type ConductFence, type ConductProposalRef, type NotifyWhen, type Workspace } from "@switchboard/protocol";
+import { choiceKey, ConductOp, myTurnAsks, type AgentEvent, type Ask, type AskAnswer, type AskAnswerResult, type ConductFence, type ConductProposalRef, type NotifyWhen, type Workspace } from "@switchboard/protocol";
 import { GATE_PREFIX } from "../asks-gate.ts";
 import { isWithdrawnAsk, QUESTION_WITHDRAWN } from "../backlog-edit.ts";
 import { ACTION_NAME, PROPOSAL_PRESSED } from "../backlog-prompt.ts";
@@ -80,12 +80,7 @@ async function answer(sc: Context, op: Answer, words: string[]): Promise<Result>
   // the id whole, as the state gave it: none is guessed from a part of it
   const ask = myTurnAsks((await sc.currentAsks()).asks).find((a) => a.id === op.ask);
   // the question's buttons come with the refusal, so the person has them where they are
-  const buttons = (why: string, choice?: string): Result => ({ ...no(`${why}。画面のボタンで答えてください`), ...(ask ? { shows: [shown(ask, choice)] } : {}) });
-  // the button asks for the passkey again before a confirmation (routes/asks.ts); words carry no such check
-  if (op.ask.startsWith("proceed:") && sc.cfg.sessionPublicKey) {
-    const said = !ask ? undefined : "choice" in op ? choiceNamed(ask, op.choice) : "confirm" in op && op.confirm ? ask.choices.find((c) => isRecommendedChoice(c, ask.recommendation)) : undefined;
-    return buttons("パスキーで確かめる問いです", said);
-  }
+  const buttons = (why: string): Result => ({ ...no(`${why}。画面のボタンで答えてください`), ...(ask ? { shows: [{ askId: ask.id }] } : {}) });
   if (op.ask.startsWith("batch:") || op.ask.startsWith("proceed-all:")) return buttons("まとまりへの回答です");
   if (isConfigAsk(op.ask)) return buttons("workspace の設定の変更です");
   if (!ask) return no("開いている利用者の番の問いに、この id はありません");

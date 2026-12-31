@@ -8,8 +8,9 @@ import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
 import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, waitRowTarget, waitCardPage, askTaskId, notResumed, waitsToResume, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, repliesToTask, takesReply, unlistedApprovals } from "./asks.ts";
 import { asksInScope } from "./scope.ts";
+import { TIER_LABEL, TIER_NOTE, tierOfRow, tierSections } from "./askTier.ts";
 import { asksApi } from "./api/asks.ts";
-import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, BATCH_LABEL, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenLink, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
+import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, BATCH_LABEL, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, keptAnswers, KIND_LABEL, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenLink, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
   id: "a", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], questions: [], grants: [], grantHeads: [], grant: null, recommendation: null, next: null,
@@ -191,6 +192,15 @@ test("askFacts: every fact is there, a null one says 不明; the recommendation 
   expect(askFacts(ask({ kind: "check", questions: [q] })).map((f) => f.label)).not.toContain("推奨と根拠");
   // a task with no title is named by its id
   expect(askFacts(ask({ task: { id: "tk_1", title: null } })).find((f) => f.label === "Task")!.value).toBe("tk_1");
+});
+
+test("askFacts: the recommendation is not said again where the card says its reason under the recommended button", () => {
+  const given = { choices: ["A: 置き換える", "B: 足す"], recommendation: { choice: "A", why: "小さい" }, answers: ["choice"] as Ask["answers"] };
+  expect(askFacts(ask(given)).map((f) => f.label)).not.toContain("推奨と根拠");
+  expect(askCardParts(ask(given)).unknown).not.toContain("推奨と根拠");
+  // no button takes it (answered), or the reason is empty: the fact stays
+  expect(askFacts(ask({ ...given, answers: [] })).map((f) => f.label)).toContain("推奨と根拠");
+  expect(askFacts(ask({ ...given, recommendation: { choice: "A", why: "" } })).map((f) => f.label)).toContain("推奨と根拠");
 });
 
 test("askFacts: an automatic one lists its conditions as key: value, met ones marked", () => {
@@ -463,28 +473,75 @@ test("askFacts: a notice shows what it is about, why, what to do and what put it
   ]);
 });
 
-test("quick: isQuick — an approval, a choice with a recommendation and a confirmation are; none without a recommendation, free text only, a grant (a stop's or a recommended choice's), a blocker, an automatic or answered one; a held one with a recommendation is", () => {
-  const rec = { choices: ["A: 置き換える", "B: 残す"], recommendation: { choice: "A", why: "小さい" } };
-  const yes = [
-    ask({ kind: "approval", answers: ["allow", "deny"] }),
-    ask({ kind: "decision", answers: ["choice", "text", "hold"], ...rec }),
-    ask({ kind: "confirmation", answers: ["confirm"], question: "スマホで読める" }),
-    ask({ kind: "decision", state: "held", answers: ["choice", "text"], ...rec }),
-  ];
-  const no = [
-    ask({ kind: "decision", answers: ["choice", "text", "hold"], choices: rec.choices }),
-    ask({ kind: "check", answers: ["text"] }),
-    // a grant widens what the Task may do: looked at, not one of the quick ones
-    ask({ kind: "stop", answers: ["grant", "text"], grant: "この操作だけ許可します" }),
-    ask({ kind: "decision", answers: ["choice", "text"], choices: ["A: 押す — 許可: git push を許可します", "B: 待つ"], recommendation: { choice: "A", why: "早い" } }),
-    ask({ kind: "approval", answers: ["allow", "deny"], blockers: [{ kind: "runner", detail: "ランナーが拒んだ" }] }),
-    ask({ kind: "decision", answers: ["choice"], ...rec, blockers: [{ kind: "depends", detail: "#12 が未完" }] }),
-    ask({ kind: "stop", needs: "auto", answers: ["grant"], grant: "g" }),
-    ask({ kind: "approval", state: "answered", answers: ["allow"] }),
-    ask({ kind: "approval", state: "resolved", answers: ["allow"] }),
-  ];
-  expect(yes.map(isQuick)).toEqual(yes.map(() => true));
-  expect(no.map(isQuick)).toEqual(no.map(() => false));
+describe("tier: the person's questions under the three tiers", () => {
+  const ws = { id: "w", name: "alpha" };
+  const other = { id: "x", name: "beta" };
+  const pbi = (number: number) => ({ number, title: `PBI ${number}`, url: "u" });
+  const sections = (asks: Ask[], waits: Ask[] = [], answered: Array<{ key: string; tier: Ask["tier"] }> = []) =>
+    tierSections({
+      approvals: asks.filter((a) => a.kind === "approval"),
+      sections: workspaceSections(asks.filter((a) => a.kind !== "approval" && !waits.includes(a))).map((s) => ({ ...s, rows: askRows(s.asks) })),
+      waits,
+    }, answered);
+  const shape = (s: ReturnType<typeof sections>) => s.map((t) => [t.tier, t.open, t.approvals.map((a) => a.id), t.sections.map((w) => [w.name, w.rows.map((r) => r.key)]), t.waits.map((a) => a.id)]);
+
+  test("tier: a row's is the frontmost of its questions'; none among them = no tier", () => {
+    expect(tierOfRow([ask({ tier: "none" }), ask({ tier: "hands" })])).toBe("hands");
+    expect(tierOfRow([ask({ tier: "hands" }), ask({ tier: null }), ask({ tier: "now" })])).toBe("now");
+    expect(tierOfRow([ask({ tier: null })])).toBeNull();
+    expect(askRows([ask({ id: "c", pbi: pbi(1), tier: "hands" }), ask({ id: "d", pbi: pbi(1), tier: "now" })])[0]!.tier).toBe("now");
+  });
+
+  test("tier: the three headings in order, approvals and permission in the first, a confirmation in 手を動かす; an empty one is left out; the headings count as needsCount does", () => {
+    const wait = ask({ id: "wait", kind: "wait", workspace: ws, tier: "now" });
+    const mine = ask({ id: "wait-user", kind: "wait", workspace: ws, tier: "hands" });
+    const asks = [
+      ask({ id: "approval", kind: "approval", workspace: ws, tier: "now" }),
+      ask({ id: "grant", kind: "stop", workspace: ws, pbi: pbi(1), grant: "g", answers: ["grant"], tier: "now" }),
+      ask({ id: "decision", workspace: other, pbi: pbi(2), tier: "now" }),
+      ask({ id: "confirm", kind: "confirmation", workspace: ws, pbi: pbi(3), answers: ["confirm"], tier: "hands" }),
+      ask({ id: "quiet", kind: "stop", workspace: ws, task: { id: "t", title: "T", stageIssue: null }, tier: "none" }),
+      wait,
+      mine,
+    ];
+    const got = sections(asks, [wait, mine]);
+    expect(shape(got)).toEqual([
+      ["now", 4, ["approval"], [["alpha", ["w:pbi:1"]], ["beta", ["x:pbi:2"]]], ["wait"]],
+      ["hands", 2, [], [["alpha", ["w:pbi:3"]]], ["wait-user"]],
+      ["none", 1, [], [["alpha", ["w:task:t"]]], []],
+    ]);
+    // needsItems counts a wait as a row of its own only when it is answered here; these two have no choices
+    expect(got.reduce((n, s) => n + s.open, 0)).toBe(needsCount(asks));
+    expect(sections([asks[3]!]).map((s) => s.tier)).toEqual(["hands"]);
+    expect(sections([])).toEqual([]);
+  });
+
+  test("tier: a row with a question answered here goes to the heading of what is left; with nothing left it stays where it was answered", () => {
+    const left = ask({ id: "c", kind: "confirmation", pbi: pbi(1), tier: "hands" });
+    const done = ask({ id: "d", pbi: pbi(1), state: "answered", tier: null });
+    const here = [answeredHere([], ask({ id: "d", pbi: pbi(1), tier: "now" }))];
+    expect(sections([done, left], [], here).map((s) => [s.tier, s.open])).toEqual([["hands", 1]]);
+    // the answer's response still has the tier the question had
+    expect(sections([{ ...done, tier: "now" }, left], [], here).map((s) => [s.tier, s.open])).toEqual([["hands", 1]]);
+    const only = [answeredHere([], ask({ id: "d", pbi: pbi(1), tier: "hands" }))];
+    expect(sections([done], [], only).map((s) => [s.tier, s.open])).toEqual([["hands", 0]]);
+  });
+
+  test("tier: a heading's Workspaces are ordered by its own open rows, the unknown one last", () => {
+    const hands = [1, 2, 3].map((n) => ask({ id: `h${n}`, workspace: ws, pbi: pbi(n), tier: "hands" }));
+    const now = [ask({ id: "a", workspace: ws, pbi: pbi(4), tier: "now" }), ...[5, 6].map((n) => ask({ id: `b${n}`, workspace: other, pbi: pbi(n), tier: "now" })), ...[7, 8, 9].map((n) => ask({ id: `u${n}`, workspace: null, pbi: pbi(n), tier: "now" }))];
+    expect(sections([...hands, ...now])[0]!.sections.map((s) => s.key)).toEqual(["x", "w", ""]);
+    // as many: by name, whatever the other headings hold
+    const even = [...[1, 2].map((n) => ask({ id: `e${n}`, workspace: other, pbi: pbi(n), tier: "hands" })), ask({ id: "eb", workspace: other, pbi: pbi(3), tier: "now" }), ask({ id: "ea", workspace: ws, pbi: pbi(4), tier: "now" })];
+    expect(sections(even)[0]!.sections.map((s) => s.key)).toEqual(["w", "x"]);
+  });
+
+  test("tier: the words of the headings and the marks", () => {
+    expect(TIER_LABEL).toEqual({ now: "今すぐ答えられる", hands: "手を動かす", none: "問いが見つからない" });
+    expect(TIER_NOTE.now).toBe("画面を読むだけで答えられます");
+    expect(TIER_NOTE.hands).toBe("準備や実機での確認が要ります。都合のよいときで構いません");
+    expect(TIER_NOTE.none).toBe("最後の返答に、あなたへの問いがありません。答えは要りません。片づけるか、Task を開いて確かめられます");
+  });
 });
 
 test("askCardParts: the PBI (else the Task) as the title, the question above, known facts, the unknown ones in one list", () => {
@@ -613,21 +670,21 @@ test("askRows: questions of a Task without a PBI are one row; the row sits where
   expect(rows[0]!.lead).toBe("q a");
 });
 
-test("askRows: the lead is the first question, else the first stop's reason; quick if any question is; unblocks are summed by number; open if any is open or held", () => {
+test("askRows: the lead is the first question, else the first stop's reason; the tier is the frontmost; unblocks are summed by number; open if any is open or held", () => {
   const stopOnly = askRows([ask({ id: "s1", kind: "stop", task: { id: "t", title: "T" }, reason: "許可が要る", answers: ["grant"], grant: "g" })]);
   expect(stopOnly[0]!.lead).toBe("許可が要る");
   // a wait past its limit has no question either: why it is the person's to look at is its reason
   const over = askRows([ask({ id: "waitover:t:pr#5@9", kind: "wait", task: { id: "t", title: "T" }, reason: "待ちが上限を過ぎた: PR #5 のマージ を 3 時間（上限 2 時間） 待っている" })]);
   expect(over[0]!.lead).toBe("待ちが上限を過ぎた: PR #5 のマージ を 3 時間（上限 2 時間） 待っている");
-  expect(stopOnly[0]!.quick).toBe(false);
+  expect(stopOnly[0]!.tier).toBeNull();
   const rows = askRows([
-    ask({ id: "slow", kind: "check", pbi: pbiOf(7), answers: ["text"], question: "最初の問い", unblocks: [unblock(1), unblock(2)] }),
-    ask({ id: "fast", kind: "confirmation", pbi: pbiOf(7), answers: ["confirm"], question: "二つ目", unblocks: [unblock(2), unblock(3)] }),
+    ask({ id: "slow", kind: "check", tier: "hands", pbi: pbiOf(7), answers: ["text"], question: "最初の問い", unblocks: [unblock(1), unblock(2)] }),
+    ask({ id: "fast", kind: "confirmation", tier: "now", pbi: pbiOf(7), answers: ["confirm"], question: "二つ目", unblocks: [unblock(2), unblock(3)] }),
     ask({ id: "done", kind: "decision", pbi: pbiOf(8), state: "answered", question: "済み" }),
     ask({ id: "held", kind: "decision", pbi: pbiOf(9), state: "held", question: "保留" }),
   ]);
   expect(rows[0]!.lead).toBe("最初の問い");
-  expect(rows[0]!.quick).toBe(true);
+  expect(rows[0]!.tier).toBe("now");
   expect(rows[0]!.unblocks.map((u) => u.number)).toEqual([1, 2, 3]);
   // the PBIs that only wait for the row's PBI: once each, and not the ones an answer of the row lets go on
   const waitRows = askRows([
@@ -659,15 +716,6 @@ test("answeredInRow: what was answered here stays in its row — a decision unde
   // another PBI's decision, and a tool approval, are not pulled in
   expect(answeredInRow(ask({ id: "decision:w#823@3", kind: "decision", workspace: w, pbi: pbiOf(823), state: "answered" }), here)).toBe(false);
   expect(answeredInRow(ask({ id: "decision:w#822@2", kind: "approval", workspace: w, pbi: pbiOf(822), state: "answered" }), here)).toBe(false);
-});
-
-test("quickRows: only the rows with a one-press question, the order kept", () => {
-  const rows = askRows([
-    ask({ id: "q1", kind: "confirmation", pbi: pbiOf(1), answers: ["confirm"] }),
-    ask({ id: "s", kind: "check", pbi: pbiOf(2), answers: ["text"] }),
-    ask({ id: "q2", kind: "confirmation", pbi: pbiOf(3), answers: ["confirm"] }),
-  ]);
-  expect(quickRows(rows).map((r) => r.key)).toEqual([":pbi:1", ":pbi:3"]);
 });
 
 test("workspaceChips: the count is rows, not questions — a PBI's questions count once, a tool approval counts each", () => {
@@ -720,14 +768,13 @@ test("reply box: a stage Task's open stop shows its last reply, where the reply 
   expect(blocked).not.toContain("<textarea");
 });
 
-test("proceeding: a question the work went on from is in its own group after the person's, out of the person's count and of すぐ答えられる; answered or settled it is done", () => {
+test("proceeding: a question the work went on from is in its own group after the person's, out of the person's count; answered or settled it is done", () => {
   const w = { id: "w", name: "alpha" };
   const going = (over: Partial<Ask>) => ask({ kind: "decision", needs: "auto", proceeding: true, workspace: w, pbi: { number: 7, title: "PBI", url: "u" }, issue: { number: 7, url: "u" }, choices: ["A: 置き換える — 影響: URL はそのまま", "B: 足す"], recommendation: { choice: "A", why: "戻せる" }, answers: ["confirm", "choice", "text"], ...over });
   const asks = [ask({ id: "mine", workspace: w }), going({ id: "go" }), going({ id: "settled", state: "resolved", answers: [] }), going({ id: "said", state: "answered", answers: [] }), ask({ id: "auto", kind: "wait", needs: "auto", workspace: w })];
   expect(groupAsks(asks).map((g) => [g.key, g.asks.map((a) => a.id)])).toEqual([["person", ["mine"]], ["proceeding", ["go"]], ["waiting", ["auto"]], ["done", ["settled", "said"]]]);
   expect(groupAsks(asks)[1]!.label).toBe("推奨で進行中（あとで確かめる）");
   expect(workspaceChips(asks)).toEqual([{ key: "w", name: "alpha", count: 1 }]);
-  expect(isQuick(going({}))).toBe(false);
   expect(settledCount(asks)).toBe(1);
   expect(confirmable(asks)).toBe(1);
   expect(confirmable([going({ recommendation: null })])).toBe(0);
@@ -740,13 +787,12 @@ test("proceeding: a question the work went on from is in its own group after the
   expect(answerButtons(going({ proceeding: false, needs: "person", answers: ["choice", "text", "hold"] })).map((b) => b.label)).toEqual(["A: 置き換える（推奨）", "B: 足す", "保留"]);
 });
 
-test("proceeding: one a PBI's implementation waits on is among the person's, counted and quick to answer, with the same two buttons; the confirm says what starts", () => {
+test("proceeding: one a PBI's implementation waits on is among the person's, counted, with the same two buttons; the confirm says what starts", () => {
   const w = { id: "w", name: "alpha" };
   const going = (over: Partial<Ask>) => ask({ kind: "decision", needs: "auto", proceeding: true, workspace: w, pbi: { number: 7, title: "PBI", url: "u" }, issue: { number: 7, url: "u" }, choices: ["A: 置き換える — 影響: URL はそのまま", "B: 足す"], recommendation: { choice: "A", why: "戻せる" }, answers: ["confirm", "choice", "text"], ...over });
   const asks = [going({ id: "held", needs: "person" }), going({ id: "go" })];
   expect(groupAsks(asks).map((g) => [g.key, g.asks.map((a) => a.id)])).toEqual([["person", ["held"]], ["proceeding", ["go"]]]);
   expect(workspaceChips(asks)).toEqual([{ key: "w", name: "alpha", count: 1 }]);
-  expect(isQuick(going({ needs: "person" }))).toBe(true);
   const [keep, other] = answerButtons(going({ needs: "person" }));
   expect([keep!.label, keep!.answer, keep!.primary, other!.label]).toEqual(["A: 置き換える のまま", { kind: "confirm", ok: true }, true, "B: 足す にする"]);
   expect(keep!.next).toBe("推奨のままで確定します。この確定を待っている実装があります");
@@ -795,7 +841,6 @@ test("waitGroups: a wait's row has 待ち続ける and 止める, sending the qu
   expect(waitChoices(waitAsk("d1", "depends", { choices: ["A: 進める", "B: やめる"] }))).toBeNull();
   expect(answerButtons(waitAsk("c1", "command", { answers: [], choices: [] }))).toEqual([]);
   expect(answerButtons(waitAsk("d3", "depends", { answers: [] }))).toEqual([]);
-  expect(isQuick(w)).toBe(false);
   // the card's reason is the row's title today too: the heading does not change it
   expect(askRows([w])[0]!.lead).toBe("待ちが上限を過ぎた: PR #5 を 4 日（上限 3 日） 待っている");
   // two waits of one Task are two cards under their headings, and its other question is still one row
@@ -948,7 +993,7 @@ test("words reach the Task from a stop and from a check with no Issue, choices b
   expect(bodies.map((b) => (b as { seenHeads: unknown }).seenHeads)).toEqual([[card, box], [card]]);
 });
 
-test("AnswerArea compact: no 「次回も使う」 form and no choice's impact line; the grant line stays", () => {
+test("AnswerArea compact: no 「次回も使う」 form and the choice's impact line and the grant line stay", () => {
   const policy = { scopes: ["once" as const, "repo" as const], note: null, defaults: { target: "PR #12", when: [], expiresAt: NOW + 86_400_000 }, applied: null, previous: null };
   const B = "B: 登録する — 影響: 毎日 PR が出る — 許可: 定期実行 sch_x を登録することだけ許可します";
   const x = ask({ id: "c", kind: "check", answers: ["choice"], choices: ["A: 登録しない", B], task: { id: "tk", title: "t" }, policy: policy as Ask["policy"] });
@@ -957,7 +1002,7 @@ test("AnswerArea compact: no 「次回も使う」 form and no choice's impact l
   expect(full).toContain("影響: 毎日 PR が出る");
   const compact = renderToStaticMarkup(createElement(AnswerArea, { ask: x, busy: false, compact: true, onAnswer: () => undefined }));
   expect(compact).not.toContain("次回も使う");
-  expect(compact).not.toContain("影響: 毎日 PR が出る");
+  expect(compact).toContain("影響: 毎日 PR が出る");
   expect(compact).toContain("許可: 定期実行 sch_x を登録することだけ許可します");
   expect(compact).toContain("B: 登録する");
 });

@@ -94,18 +94,27 @@ export type PromotionDrain =
   | null;
 
 /**
+ * The version and the state of a promotion's wait, read from the drain: `waiting` for Tasks, `asked` for the restart, or
+ * `lifted` (the hold on new starts ended at its limit); null = none. The band and the backlog's line both read it here.
+ */
+export function drainState(d: PromotionDrain | undefined) {
+  if (!d) return null;
+  if ("expired" in d) return { state: "lifted" as const, ...d.expired };
+  if ("asked" in d) return { state: "asked" as const, ...d };
+  return { state: "waiting" as const, ...d };
+}
+
+/**
  * The band of Home and the Task screen while a promotion holds new turns back, or after that hold ended at its limit; null =
  * no band. `line` is the one row the band shows (the tag and when new turns start), short enough for a phone held upright;
  * `detail` (the Tasks it waits for, the minutes, the way to act) is the band's title and what it opens to.
  */
 export function drainBanner(d: PromotionDrain | undefined, now: number): { line: string; detail: string } | null {
-  if (!d) return null;
-  if ("expired" in d) {
-    const e = d.expired;
-    return { line: t(settings.drainExpired, { tag: e.tag }), detail: t(settings.drainExpiredDetail, { n: e.tasks, minutes: Math.max(0, Math.floor((now - e.since) / 60_000)) }) };
-  }
-  if ("asked" in d) return { line: t(settings.drainAsked, { tag: d.tag }), detail: t(settings.drainAskedDetail, { tag: d.tag }) };
-  return { line: t(settings.drainWaiting, { tag: d.tag }), detail: t(settings.drainWaitingDetail, { n: d.tasks, minutes: Math.max(0, Math.ceil((d.since + d.limitMs - now) / 60_000)) }) };
+  const s = drainState(d);
+  if (!s) return null;
+  if (s.state === "lifted") return { line: t(settings.drainExpired, { tag: s.tag }), detail: t(settings.drainExpiredDetail, { n: s.tasks, minutes: Math.max(0, Math.floor((now - s.since) / 60_000)) }) };
+  if (s.state === "asked") return { line: t(settings.drainAsked, { tag: s.tag }), detail: t(settings.drainAskedDetail, { tag: s.tag }) };
+  return { line: t(settings.drainWaiting, { tag: s.tag }), detail: t(settings.drainWaitingDetail, { n: s.tasks, minutes: Math.max(0, Math.ceil((s.since + s.limitMs - now) / 60_000)) }) };
 }
 
 /** What `GET /api/daemon/release` says of the check of the newest version (`ReleaseCheck` in core). `kind` is what `origin.check` names; `none` = not checked yet. */
@@ -176,14 +185,24 @@ export function runningParts(r: ReleaseStatus): { core: string; web: string } | 
   return r.running && r.current && r.running !== r.current ? { core: versionLabel(r.names?.[r.running], r.running), web: versionLabel(r.currentName, r.current) } : null;
 }
 
-/** The backlog screen's line: the newest tag waiting for the running Tasks, or the failed tag the app stays behind. */
+/**
+ * The backlog screen's line. A restart that was asked for is said from the drain, as the band says it. Otherwise what is
+ * not about Tasks (a failed tag, the tag CI, the disk, the diff's check, sb-rescue busy) is said from the hold, and the
+ * wait for Tasks from the drain again; the hold's own count of Tasks only where there is no drain.
+ */
 export function promotionLine(r: ReleaseStatus | null): { text: string; link: string | null } | null {
-  const hold = r?.managed ? r.hold : null;
-  if (!hold) return null;
-  if (hold.failed) return { text: t(settings.holdFailed, { tag: hold.tag }), link: rescueLink(r) };
-  // held by something that is not a Task: the daemon's own words say what
-  if (hold.tasks === false) return { text: hold.reason, link: null };
-  return { text: t(settings.holdWaiting, { tag: hold.tag, n: hold.busyTasks }), link: null };
+  if (!r?.managed) return null;
+  const { hold } = r;
+  const drain = drainState(r.drain);
+  if (drain?.state !== "asked") {
+    if (hold?.failed) return { text: t(settings.holdFailed, { tag: hold.tag }), link: rescueLink(r) };
+    // held by something that is not a Task: the daemon's own words say what
+    if (hold?.tasks === false) return { text: hold.reason, link: null };
+  }
+  if (!drain) return hold ? { text: t(settings.holdWaiting, { tag: hold.tag, n: hold.busyTasks }), link: null } : null;
+  // no count once no Task is left and the restart is yet to be asked for
+  if (drain.state === "waiting" && drain.tasks > 0) return { text: t(settings.holdWaiting, { tag: drain.tag, n: drain.tasks }), link: null };
+  return { text: drainBanner(r.drain, Date.now())!.line, link: null };
 }
 
 /** A release of a public copy's clone waiting to be applied: the button's tag, the dialog before a version that was not cleared, and whether it can be checked again. */
@@ -293,7 +312,9 @@ export function releasePanel(r: ReleaseStatus | null): ReleasePanelView | null {
   // — and for a check that could not be started at all (no state, and a hold that is not about Tasks): its reason is
   // the only line that says why nothing happens
   const notStarted = !!shown && shown.target.state === null && r.hold?.tasks === false;
-  if (hold && (!(shown && shown.target.state !== "ok") || notStarted)) lines.push({ text: hold.text, warn: !!r.hold?.failed || notStarted });
+  // a restart under way is no warning, whatever stopped the version before it was asked for
+  const restarting = drainState(r.drain)?.state === "asked";
+  if (hold && (!(shown && shown.target.state !== "ok") || notStarted)) lines.push({ text: hold.text, warn: !restarting && (!!r.hold?.failed || notStarted) });
   if (r.lastError) lines.push({ text: t(settings.failed, { error: r.lastError }), warn: true });
   // what is applied is the newest tag, once the check has not stopped it (a development origin's HEAD goes up by its own button)
   const canPromote = shown ? !r.busy && shown.target.state !== "running" && (shown.target.state !== null || shown.target.pressNeedsCheck) : !r.busy && (r.ahead ?? 0) > 0;

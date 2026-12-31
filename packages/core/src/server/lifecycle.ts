@@ -20,6 +20,7 @@ import { startSettleSweep } from "../task-settle.ts";
 import { writeConfigFiles } from "../workspace-config.ts";
 import { writeSkillFiles } from "../workspace-skills.ts";
 import { TURN_DONE } from "../task-status.ts";
+import { endsAtTurnEnd } from "../task-summary.ts";
 import { REPLY_PREFIX } from "../asks-reply.ts";
 import { sweepPrivateTmps } from "../tasks/sessions.ts";
 import { HostIdle, type IdleInput } from "../hostidle.ts";
@@ -318,7 +319,8 @@ export function setupAfterListen(sc: Pick<ServerContextInit, "resumer" | "db" | 
 /**
  * The open questions with no choices of their own — a reply line, or a stop with no grant — whose Task's summary was made before
  * `ask` was read: that summary is made again (`force`), one after the other. The new summary has an `ask` (null when the reply asks
- * nothing), so the next start picks none of them.
+ * nothing), so the next start picks none of them. A record that does not end where a turn ended is left: made again, its summary
+ * would have no `ask` either.
  */
 async function summarizeOpenAsks(sc: Pick<ServerContextInit, "db" | "currentAsks" | "judgeStop" | "summarizeNow">): Promise<void> {
   const unread = (id: string) => {
@@ -331,7 +333,9 @@ async function summarizeOpenAsks(sc: Pick<ServerContextInit, "db" | "currentAsks
   const ids = new Set<string>();
   for (const a of asks) {
     if (a.state !== "open" || a.needs !== "person" || !a.task || a.choices.length > 0) continue;
-    if (a.id.startsWith(REPLY_PREFIX) || (a.kind === "stop" && !a.grant)) ids.add(a.task.id);
+    if (a.id.startsWith(REPLY_PREFIX) || (a.kind === "stop" && !a.grant)) {
+      if (unread(a.task.id) && endsAtTurnEnd(sc.db.listEvents(a.task.id))) ids.add(a.task.id);
+    }
   }
   for (const id of ids) {
     // a summary being made for another Task makes this call answer busy (and leaves the Task in the waiting set): it is tried again until it runs

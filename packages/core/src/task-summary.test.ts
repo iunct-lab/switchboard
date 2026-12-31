@@ -116,6 +116,13 @@ describe("答えの読み取り", () => {
     expect(parseSummary(`{${base}}`).ask).toBeNull();
   });
 
+  test("hands は true のときだけ読み、指示にも書く", () => {
+    const base = `"now": "待ち", "ask": {"question": "実機で確認しましたか", "choices": []`;
+    expect(parseSummary(`{${base}, "hands": true}}`).ask!.hands).toBe(true);
+    for (const more of [`, "hands": false`, `, "hands": "true"`, ""]) expect(parseSummary(`{${base}${more}}}`).ask).not.toHaveProperty("hands");
+    expect(buildSummaryPrompt(input({ turnEnded: true }), 12_000)).toContain("hands を true");
+  });
+
   test("問いは 200 字、候補は 4 個まで各 200 字、文字列でない候補と空は捨て、問いが空なら ask は無い", () => {
     const base = '"now": "待ち"';
     const long = parseSummary(JSON.stringify({ now: "待ち", ask: { question: "あ".repeat(500), choices: ["い".repeat(500), 5, " ", null, "b", "c", "d", "e"] } })).ask!;
@@ -127,8 +134,25 @@ describe("答えの読み取り", () => {
     expect(parseSummary(`{${base}, "ask": "はい"}`).ask).toBeNull();
   });
 
-  test("ターンの途中の要約（turnEnded: false）は、答えに ask があっても null", () => {
-    expect(parseSummary('{"now": "作業中", "ask": {"question": "いいですか", "choices": ["はい"]}}', false).ask).toBeNull();
+  test("background と推奨は返答にあるときの欄として読み、推奨が選択肢に無ければ捨てる", () => {
+    const ask = (more: object) => parseSummary(JSON.stringify({ now: "待ち", ask: { question: "どうするか", choices: ["A: まとめる", "B: 分ける"], ...more } })).ask!;
+    expect(ask({ background: "配布の\n形の話", recommendation: { choice: "B: 分ける", why: "小さい" } })).toEqual({ question: "どうするか", choices: ["A: まとめる", "B: 分ける"], background: "配布の 形の話", recommendation: { choice: "B: 分ける", why: "小さい" } });
+    // the short head names the choice: kept as the choice's own text
+    expect(ask({ recommendation: { choice: "A", why: "早い" } }).recommendation).toEqual({ choice: "A: まとめる", why: "早い" });
+    for (const more of [{}, { background: " ", recommendation: null }, { recommendation: { choice: "C: やめる", why: "x" } }, { recommendation: { why: "x" } }, { recommendation: "A" }])
+      expect(ask(more)).toEqual({ question: "どうするか", choices: ["A: まとめる", "B: 分ける"] });
+    expect([...ask({ background: "あ".repeat(500) }).background!]).toHaveLength(200);
+  });
+
+  test("background と推奨は、返答に書いてあるときだけ書くよう指示する", () => {
+    const prompt = buildSummaryPrompt(input({}), 12_000);
+    expect(prompt).toContain("返答に書いてあるときだけ足す。書いていなければ欄ごと省き、自分で考えて作らない");
+    expect(prompt).toContain('"background"');
+    expect(prompt).toContain('"recommendation"');
+  });
+
+  test("ターンの途中の要約（turnEnded: false）は、答えに ask があっても欄ごと無い（読んでいない印。null は「何も求めていない」）", () => {
+    expect(parseSummary('{"now": "作業中", "ask": {"question": "いいですか", "choices": ["はい"]}}', false)).not.toHaveProperty("ask");
     expect(parseSummary('{"now": "作業中", "ask": {"question": "いいですか", "choices": ["はい"]}}', true).ask).not.toBeNull();
   });
 

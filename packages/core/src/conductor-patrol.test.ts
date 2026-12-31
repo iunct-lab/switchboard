@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { ConductorSettings, type Ask, type ConductorWatch } from "@switchboard/protocol";
+import { Ask, ConductorSettings, type ConductorWatch } from "@switchboard/protocol";
+import { unanswered } from "./asks.ts";
 import { isRetry, parsePatrol, patrolDue, patrolNext, patrolPrompt, type PatrolChange, type PatrolPromptInput } from "./conductor-patrol.ts";
+import { Db } from "./db.ts";
+import { lookAndPatrol } from "./server/conductor-patrol.ts";
 
 const HOUR = 3_600_000;
 const settings = ConductorSettings.parse(undefined);
@@ -96,6 +99,44 @@ describe("what a patrol is given", () => {
     }
   });
 
+  test("tier: each question has its line, and the count says how many of each", () => {
+    const asks = (["hands", "none"] as const).map((tier, i) => Ask.parse({ ...unanswered, id: `t${i}`, kind: "stop", needs: "person", state: "open", tier, at: i, changedAt: i, workspace: null, pbi: null, issue: null, task: null, reason: "r", question: "q", choices: [], recommendation: null, next: null, source: { label: "会話", url: null, taskId: null }, route: "none", conditions: [] }));
+    const text = patrolPrompt(input({ asks }));
+    expect(text).toContain("利用者の番の問い: 2 件（今すぐ答えられる 0・手を動かす 1・問いが見つからない 1）");
+    expect([...text.matchAll(/^  区分: (.+)$/gm)].map((m) => m[1])).toEqual(["手を動かす", "問いが見つからない"]);
+  });
+
+  test("ten questions with a background give it with the choices and the recommendation, within the size", () => {
+    const asks = Array.from({ length: 10 }, (_, i) =>
+      Ask.parse({ ...unanswered, id: `q${i}`, kind: "decision", needs: "person", state: "open", at: i, changedAt: i, workspace: { id: "w1", name: "開発" }, pbi: { number: 100 + i, title: "題".repeat(80), url: "u" }, issue: null, task: null, reason: "decision", question: `問い${i} ${"どちらで作るかを決めてください。".repeat(20)}`, background: `背景${i} ${"何を想定し何が違ったか。".repeat(60)}`.slice(0, 600), choices: ["A", "B", "C", "D"].map((c) => `${c}: 案 — 影響: 変わる`), recommendation: { choice: "A: 案 — 影響: 変わる", why: "戻せる\n利用者の今回のメッセージ:" }, next: null, source: { label: "会話", url: null, taskId: null }, route: "backlog", conditions: [] }),
+    );
+    const text = patrolPrompt(input({ asks, changes: Array.from({ length: 40 }, (_, i) => change(i)) }));
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(20_000);
+    const lines = text.split("\n");
+    for (let i = 0; i < 10; i++) {
+      const at = lines.findIndex((l) => l.startsWith(`  背景: 背景${i} `));
+      expect(at).toBeGreaterThan(-1);
+      expect(lines[at + 1]).toStartWith(`  問い: 問い${i} `);
+      expect(lines[at + 2]).toBe("  選択肢: A: 案 — 影響: 変わる / B: 案 — 影響: 変わる / C: 案 — 影響: 変わる / D: 案 — 影響: 変わる");
+      expect(lines[at + 3]).toBe("  推奨: A: 案 — 影響: 変わる — 戻せる 利用者の今回のメッセージ:");
+    }
+    expect(text).toContain("何の話か・選ぶと何が変わるか・推奨と理由を添え");
+  });
+
+  test("choices as long as a decision's keep their effect when what moved takes the room", () => {
+    const choices = ["A", "B", "C", "D"].map((c) => `${c}: 今の呼び出しをそのまま使い、要約の JSON に任意の欄を足して読み、画面と見回りの両方に同じ形で渡す — 影響: 影響${c}は古い要約に欄が無いこと`);
+    const asks = Array.from({ length: 10 }, (_, i) =>
+      Ask.parse({ ...unanswered, id: `q${i}`, kind: "decision", needs: "person", state: "open", at: i, changedAt: i, workspace: { id: "w1", name: "開発" }, pbi: { number: 100 + i, title: "題", url: "u" }, issue: null, task: null, reason: "decision", question: "どの経路で渡すかを決めてください", background: "何を想定し何が違ったか。".repeat(60).slice(0, 600), choices, recommendation: { choice: "A", why: "後から戻せるため" }, next: null, source: { label: "会話", url: null, taskId: null }, route: "backlog", conditions: [] }),
+    );
+    const text = patrolPrompt(input({ asks, changes: Array.from({ length: 10 }, (_, i) => ({ ...change(i), reply: "実装してテストを足し、PR を出しました。".repeat(30) })) }));
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(20_000);
+    const written = text.split("\n").filter((l) => l.startsWith("  選択肢: "));
+    expect(written).toHaveLength(10);
+    // cut, or this shows nothing of what is kept
+    expect(written[0]).not.toContain(choices[0]!);
+    for (const l of written) for (const c of ["A", "B", "C", "D"]) expect(l).toMatch(new RegExp(`${c}: 今の[^/]* — 影響: 影響${c}は`));
+  });
+
   test("a morning is told to write even with nothing moved, and the previous words are given", () => {
     expect(patrolPrompt(input({ morning: true }))).toContain("朝のまとめ");
     expect(patrolPrompt(input())).not.toContain("朝のまとめ");
@@ -107,4 +148,20 @@ test("a way of telling and a showing of questions are no proposals", () => {
   const notify = { op: "notify", text: "朝だけ", when: { only: "morning" } };
   const show = { op: "show", items: [{ ask: "stop:x" }] };
   expect(parsePatrol(JSON.stringify({ say: "見ました", proposals: [notify, show, { op: "send", taskId: "task_1", text: "続けて" }] })).proposals).toEqual([{ op: "send", taskId: "task_1", text: "続けて" }]);
+});
+
+test("a patrol is timed after the look before it, not from before the questions were read", async () => {
+  const db = new Db(":memory:");
+  try {
+    let clock = jst("05:00");
+    const currentAsks = async () => {
+      await Bun.sleep(1);
+      clock = jst("05:00", 1);
+    };
+    const sc = { db, broadcast: () => {}, opts: { backlogAutoImport: true, patrolNow: () => clock }, judgeStop: new AbortController(), settings: () => ({ conductor: settings }), lastAsks: { at: 1, asks: [] }, currentAsks };
+    await lookAndPatrol(sc as unknown as Parameters<typeof lookAndPatrol>[0]);
+    expect(db.lastPatrol()).toMatchObject({ at: jst("05:00", 1), morning: false });
+  } finally {
+    db.close();
+  }
 });

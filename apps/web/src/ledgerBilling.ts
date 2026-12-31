@@ -1,4 +1,4 @@
-import type { LedgerBilling, LedgerModelRow } from "@switchboard/protocol";
+import type { LedgerBilling, LedgerModelRow, LedgerSummary } from "@switchboard/protocol";
 import { t, type Msg } from "./i18n.ts";
 import { insights as m } from "./i18n/insights.ts";
 
@@ -22,6 +22,25 @@ export function billingChoices(models: Pick<LedgerModelRow, "billing">[], picked
 /** The rows the model table shows: every row for 「すべて」, else the picked kind's (the same model is one row per kind). */
 export function billingRows(models: LedgerModelRow[], picked: LedgerBilling | ""): LedgerModelRow[] {
   return picked === "" ? models : models.filter((r) => r.billing === picked);
+}
+
+type MachineSpend = LedgerSummary["byMachine"][number];
+/** One machine's line under the period's totals. */
+export type MachineRow = Omit<MachineSpend, "billing">;
+
+/** The summary's machine × billing kind rows as one row per machine: every kind added for 「すべて」, else the picked kind's only. A machine with none of the picked kind stays, at 0. */
+export function machineRows(rows: MachineSpend[], picked: LedgerBilling | ""): MachineRow[] {
+  const byMachine = new Map<string | null, MachineRow>();
+  for (const r of rows) {
+    const sum = byMachine.get(r.machine) ?? { machine: r.machine, todayUsd: 0, weekUsd: 0, billedTodayUsd: 0, billedWeekUsd: 0 };
+    byMachine.set(r.machine, sum);
+    if (picked !== "" && r.billing !== picked) continue;
+    sum.todayUsd += r.todayUsd;
+    sum.weekUsd += r.weekUsd;
+    sum.billedTodayUsd += r.billedTodayUsd;
+    sum.billedWeekUsd += r.billedWeekUsd;
+  }
+  return [...byMachine.values()];
 }
 
 /** The model table's row key: the server groups by runner × model × billing kind × estimated, so an estimate (model null) and another null-model row of the same runner and kind are two rows. */

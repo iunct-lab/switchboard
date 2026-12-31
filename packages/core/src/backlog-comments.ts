@@ -186,15 +186,16 @@ export function proceedingOf(ws: Pick<BacklogWorkspace, "id" | "name">, issues: 
   const out: ProceedingQuestion[] = [];
   const old = (at: string | null) => at !== null && now - Date.parse(at) > ASK_HISTORY_MS;
   for (const i of issues.values()) {
+    const parent = i.labels.includes("type:pbi") || i.parent === null ? undefined : issues.get(i.parent);
+    const pbi = parent ?? i;
+    const closedAt = pbi.state === "CLOSED" ? (pbi.closedAt ?? pbi.updatedAt) : null;
+    // before the comments are read: most stored Issues belong to a PBI closed long ago
+    if (old(closedAt)) continue;
     const nodes = commentsOf(i.number);
     const asked = nodes.filter((c) => isQuestion(c.body) && proceedLine(c.body)?.said === "recommended");
     if (!asked.length) continue;
     // the newest question of an open Issue that waits (labelled) is the item's waiting decision, not listed here
     const waiting = i.state === "OPEN" && i.labels.includes("needs-decision") ? latestDecision(nodes)?.at : undefined;
-    const parent = i.labels.includes("type:pbi") || i.parent === null ? undefined : issues.get(i.parent);
-    const pbi = parent ?? i;
-    const closedAt = pbi.state === "CLOSED" ? (pbi.closedAt ?? pbi.updatedAt) : null;
-    if (old(closedAt)) continue;
     for (const c of asked) {
       if (c.createdAt === waiting) continue;
       let answer = proceedingAnswer(nodes, { at: c.createdAt });

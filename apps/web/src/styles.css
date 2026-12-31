@@ -168,6 +168,8 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .needs-row .ask-answer { margin: 0; min-width: 0; }
 .needs-row .ask-buttons { margin: 2px 0; }
 .needs-row .ask-button { flex: 1 1 130px; }
+/* a row is narrow at every width: buttons that say a choice's impact are one per line, else the choices' names break */
+.needs-row .ask-buttons.has-impact .ask-button { flex-basis: 100%; }
 /* the box and its send button on one line: a phone does not give them two */
 .needs-row .ask-text { display: flex; gap: 6px; align-items: stretch; }
 .needs-row .ask-text textarea { flex: 1 1 auto; min-width: 0; min-height: 44px; height: 44px; box-sizing: border-box; resize: vertical; }
@@ -326,6 +328,12 @@ button.copy { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
 .created-issue .t { overflow-wrap: anywhere; word-break: break-word; }
 .created-issue .t .pill { margin-left: 6px; }
 .created-issue-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.unrecorded-asks { flex: none; border: 1px solid var(--amber); border-left-width: 4px; border-radius: 4px; background: var(--panel); padding: 10px 12px; max-width: 760px; overflow-wrap: anywhere; }
+.unrecorded-ask, .unrecorded-done { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.unrecorded-issue { font-size: 12px; }
+.unrecorded-question { white-space: pre-wrap; }
+.unrecorded-done { color: var(--green); }
+.unrecorded-done:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
 .perm { border: 1px solid var(--amber); background: var(--amber-soft); border-radius: 4px; padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; gap: 12px; max-width: 760px; }
 .perm b { margin-right: 8px; }
 .perm .tool-name { font-family: var(--mono); font-size: 11px; margin-right: 8px; color: var(--ink2); }
@@ -826,12 +834,12 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 .ask-fold { margin-top: 8px; }
 .ask-fold-head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 4px; cursor: pointer; font-weight: 600; }
 .ask-fold[open] > .ask-fold-head { margin-bottom: 4px; }
-/* under the screen's heading the 「すぐ答えられる」 toggle, and in each group a heading per Workspace */
+/* under the screen's heading the 「今すぐ答えられる」 toggle, and in each group a heading per Workspace */
 .ask-filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
 .ask-filters:not(:empty) { margin-top: 8px; }
 .ask-filters > * { display: contents; }
 .ask-filters button { flex: none; }
-.ask-quick-row button { min-height: 44px; white-space: nowrap; }
+.ask-now-row button { min-height: 44px; white-space: nowrap; }
 .ask-batch-tasks { list-style: none; margin: 8px 0; padding: 0; }
 .ask-workspace-head { margin: 8px 0 4px; font-size: 13px; overflow-wrap: anywhere; }
 .ask-confirm-all { min-height: 44px; margin: 0 0 8px; }
@@ -850,8 +858,15 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 .ask-tags .ask-state-open { background: var(--amber); color: #fff; }
 /* the other PBIs waiting on the question */
 .ask-tags .ask-unblocks { background: var(--acc); color: #fff; }
-/* answered with one press: green, apart from 未回答's amber */
-.ask-tags .ask-quick { background: var(--green); color: #fff; }
+/* the person's questions under their three tiers, and the same colours on each mark (after .ask-tags .badge, which they
+   override): answerable now green (apart from 未回答's amber), 手を動かす soft amber, 問いが見つからない an outline */
+.ask-tier + .ask-tier { margin-top: 18px; }
+.ask-tier-head { margin: 8px 0 0; font: 700 15px/1.4 var(--sans); letter-spacing: normal; text-transform: none; color: var(--ink); }
+.ask-tier-note { margin-bottom: 4px; }
+.badge.tier-mark { font-family: inherit; font-weight: 500; }
+.badge.tier-now { background: var(--green); color: #fff; }
+.badge.tier-hands { background: var(--amber-soft); color: var(--ink); }
+.badge.tier-none { background: var(--panel); color: var(--ink2); box-shadow: inset 0 0 0 1px var(--line); }
 .ask-unblocks-list { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 6px; min-width: 0; overflow-wrap: anywhere; }
 /* a question's screen mockups: the buttons wrap, never wider than the card */
 .mockups { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; min-width: 0; }
@@ -1158,6 +1173,14 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .ask .ask-confirm-value { margin: 2px 0 0; font: inherit; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; }
 /* the Task screen's card: a question tool's question keeps its lines there too */
 .task-asks .ask > b { white-space: pre-line; overflow-wrap: anywhere; }
+/* a question's background above it and the recommendation's reason under its buttons: on a card, a row and a conductor's pick */
+.ask-context { min-width: 0; margin: 2px 0 6px; font-size: 13px; overflow-wrap: anywhere; }
+.ask-context-label { font-size: 12px; color: var(--ink3); }
+.ask-context-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+details.ask-context-text > summary { cursor: pointer; }
+details.ask-context-text .q-less { display: none; }
+details.ask-context-text[open] :is(.q-head, .q-more) { display: none; }
+details.ask-context-text[open] .q-less { display: inline; }
 :is(.ask, .fixwait-row) details.ask-question > summary { cursor: pointer; }
 :is(.ask, .fixwait-row) details.ask-question .q-less { display: none; }
 /* open: the first lines and 全文 give way to 畳む, the whole question under it */

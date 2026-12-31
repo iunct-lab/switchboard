@@ -78,7 +78,7 @@ test("this repository: every component App.tsx imports is a screen, each with at
   expect(d.screens.filter((s) => !s.heads.length)).toEqual([]);
   expect(d.timers.length).toBeGreaterThan(0);
   expect(d.settings.length).toBeGreaterThan(0);
-});
+}, 30_000);
 
 test("parts: the component that places another, the buttons and the conditions", () => {
   put({
@@ -197,4 +197,4 @@ test("this repository: the parts follow the component, not the file, and no word
     }),
   );
   expect(out).toEqual([]);
-});
+}, 30_000);

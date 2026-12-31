@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { githubRowView, loginPath, loginRowView, logoutConfirmText, switchboardRowView } from "./loginRow.ts";
+import { awsLoginAfterReadError, githubRowView, loginPath, loginRowView, logoutConfirmText, switchboardRowView } from "./loginRow.ts";
 
 const BEDROCK = "使用中: サードパーティのプラットフォーム（Amazon Bedrock）";
 
@@ -68,4 +68,12 @@ test("bedrock from the CLI: the row says where it is set, with neither logout, l
   const view = loginRowView({ id: "claude", available: true, login: "ok", loginKind: "bedrock", bedrockFrom: "cli" });
   expect(view).toEqual({ id: "claude", label: "Claude Code", text: "使用中: Amazon Bedrock（CLI の設定）", action: null, bedrock: "cli" });
   expect(loginRowView({ id: "codex", available: true, login: "ok", loginKind: "bedrock", bedrockFrom: "settings" })?.bedrock).toBe(true);
+});
+
+test("a failed read of a waiting AWS login drops it only when the daemon says 404; any other failure keeps it", () => {
+  const waiting = { runner: "claude", state: "waiting" as const, url: "https://sso.example.test/device", code: ["ABCD", "EFGH"].join("-") };
+  const failure = (status?: number) => Object.assign(new Error("read failed"), status ? { status } : {});
+  expect(awsLoginAfterReadError(waiting, failure(404))).toBeNull();
+  expect(awsLoginAfterReadError(waiting, failure(502))).toBe(waiting);
+  expect(awsLoginAfterReadError(waiting, failure())).toBe(waiting);
 });

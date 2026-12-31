@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
-import type { Ask, StopReasonCode, StopState, Task, TaskOutcome, TaskStatus, TaskStopMark } from "@switchboard/protocol";
-import { activeLabel, attentionGroups, heldKey, listedTaskIds, waitingCount, waitOwnerLine, waitText, endedLabel, judgementNote, outcomeDotClass, outcomeIsDerived, outcomeIsSettable, outcomeLabel, needsLabel, outcomeOptions, marksFromList, queuePosition, stopCandidates, stopsToRead, terminalMark } from "./attention.ts";
+import { taskSummary } from "@switchboard/protocol";
+import type { Ask, AskBatch, StopReasonCode, StopState, Task, TaskOutcome, TaskStatus, TaskStopMark } from "@switchboard/protocol";
+import { activeLabel, attentionGroups, heldKey, listedTaskIds, runningTasks, waitingCount, waitingRows, waitOwnerLine, waitText, endedLabel, judgementNote, outcomeDotClass, outcomeIsDerived, outcomeIsSettable, outcomeLabel, needsLabel, outcomeOptions, marksFromList, queuePosition, stopCandidates, stopsToRead, terminalMark } from "./attention.ts";
+import { waitingAskRowsOf } from "./taskList.ts";
 
 const NOW = 1_000_000;
 const task = (id: string, status: TaskStatus, outcome: TaskOutcome, reviewedAt: number | null = null, updatedAt = 1): Task => ({ id, workspaceId: null, title: id, runner: "claude", cwd: "/w", scope: ["/w"], status, runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome, reviewedAt, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt, queuedAt: null });
 
 const mark = (reason: StopReasonCode, state: StopState, key = "k", conditions: TaskStopMark["conditions"] = []): TaskStopMark => ({ key, reason, state, conditions, count: 1, answered: false });
 // what 要対応 shows of one Task, and the order of its Tasks: Home reads attentionGroups (when the questions cannot be read)
+// no notice and no batch: every question is counted
+const shown = { stall: null, batches: [] };
 const needsAttention = (x: Task, m?: TaskStopMark) => attentionGroups([x], m ? { [x.id]: m } : null, NOW).needs.length > 0;
 const attentionList = (xs: Task[], marks: Record<string, TaskStopMark> | null) => attentionGroups(xs, marks, NOW).needs.flatMap((g) => g.tasks);
 test("needsAttention: by lane — a done / error Task not reviewed yet whose outcome is 要対応 / 失敗; an open approval always; never 完了, 待ち, 未判定, an aborted, a running or idle one", () => {
@@ -219,9 +223,9 @@ test("attentionGroups: a waits Task past its limit is in 要対応, one within i
 
 test("waitingCount: the waiting Tasks and the rows of questions that cannot be answered now, a Task's questions counted once, one past its limit not at all", () => {
   const tasks = [task("plain", "done", "waits"), over(task("over", "done", "waits")), task("ok", "done", "finished")];
-  expect(waitingCount(tasks, null, [], NOW)).toBe(1);
+  expect(waitingCount(tasks, null, [], NOW, shown)).toBe(1);
   // two deferred questions of one Task are one row; another Task's is another
-  expect(waitingCount(tasks, null, [heldAsk("a", "x"), heldAsk("b", "x"), heldAsk("c", "y")], NOW)).toBe(3);
+  expect(waitingCount(tasks, null, [heldAsk("a", "x"), heldAsk("b", "x"), heldAsk("c", "y")], NOW, shown)).toBe(3);
 });
 
 test("waitingCount: a PBI's wait on a PR is a row of its own, a listed Task's own depends stop is not counted again (waiting or past its limit)", () => {
@@ -229,7 +233,7 @@ test("waitingCount: a PBI's wait on a PR is a row of its own, a listed Task's ow
   const pbiWait = { ...heldAsk("w", ""), deferred: undefined, kind: "wait", needs: "auto", task: null, source: { label: "", url: null, taskId: null }, pbi: { number: 304, title: "p", url: "" }, reason: "PR #779 の完了待ち" } as unknown as Ask;
   const depends = { ...heldAsk("s", "t1"), deferred: undefined, kind: "stop", needs: "auto", reason: "depends: PR #5" } as unknown as Ask;
   const overStop = { ...depends, id: "s2", task: { id: "t2", title: "t2" }, source: { label: "", url: null, taskId: "t2" } } as Ask;
-  expect(waitingCount(tasks, null, [pbiWait, depends, overStop], NOW)).toBe(2);
+  expect(waitingCount(tasks, null, [pbiWait, depends, overStop], NOW, shown)).toBe(2);
 });
 
 test("heldKey: the Tasks whose wait is past its limit at that time, so a screen reads its questions again as time passes", () => {
@@ -243,7 +247,27 @@ test("waitingCount: an open depends question of a Task that is ended or running 
   const tasks = [task("aborted", "aborted", "waits"), task("reviewed", "done", "waits", 5), task("waiting", "done", "waits")];
   expect([...listedTaskIds(tasks, null, NOW)]).toEqual(["waiting"]);
   // the waiting Task's row, and the two ended Tasks' questions
-  expect(waitingCount(tasks, null, [depends("a", "aborted"), depends("r", "reviewed"), depends("w", "waiting")], NOW)).toBe(3);
+  expect(waitingCount(tasks, null, [depends("a", "aborted"), depends("r", "reviewed"), depends("w", "waiting")], NOW, shown)).toBe(3);
+});
+
+test("waitingCount / waitingRows: the queue's stall notice and a question a batch's card answers are not 待機中", () => {
+  const tasks = [task("a", "done", "waits"), task("b", "done", "waits"), task("c", "done", "waits")];
+  const stall = { ...heldAsk("notice:queue-stall@1", ""), kind: "notice", task: null } as Ask;
+  const batched = heldAsk("stop:sso", "x");
+  const batch = { id: "batch:sso", kind: "sso", loggingIn: null, asks: [{ askId: batched.id }] } as unknown as AskBatch;
+  const asks = [stall, batched];
+  const hide = { stall, batches: [batch] };
+  // each of the two is a row of its own when nothing answers it elsewhere
+  expect(waitingCount(tasks, null, asks, NOW, shown)).toBe(5);
+  expect(waitingCount(tasks, null, asks, NOW, hide)).toBe(3);
+  expect(waitingRows(tasks, null, asks, NOW, hide).asks).toEqual([]);
+  // the rail's 待機中 filter draws its question rows from the same
+  expect(waitingAskRowsOf(tasks.map(taskSummary), asks, { q: "", filter: { state: ["waits"] }, marks: null, now: NOW, hide })).toEqual([]);
+});
+
+test("runningTasks: the Tasks at work and one whose terminal waits for the person, not one whose terminal only works", () => {
+  const tasks = [task("r1", "running", "unknown"), task("r2", "background", "unknown"), task("asks", "done", "finished"), task("types", "done", "finished")];
+  expect(runningTasks(tasks, { asks: "waiting", types: "working" }).map((x) => x.id)).toEqual(["r1", "r2", "asks"]);
 });
 
 // who moves what a stop's PR / Issue condition waits on: the mark's owner and what the screen holds

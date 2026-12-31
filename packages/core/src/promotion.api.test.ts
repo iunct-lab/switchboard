@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { APP_JOB_TASK, BUNDLE_HOLDS_KEY, type BacklogSource, type Job } from "@switchboard/protocol";
 import { type CoreServer } from "./server.ts";
 import { localBacklogSource, type GhRunner } from "./backlog-gh.ts";
-import { tagCi } from "./server/promotion.ts";
+import { askPromotion, promoteWhenIdle, tagCi } from "./server/promotion.ts";
 import { Db } from "./db.ts";
 import { loadConfig } from "./config.ts";
 import { JobError, jobCommand, repoKeyOf, requestJob, type JobDeps } from "./jobs.ts";
@@ -619,6 +619,58 @@ test("promote: when idle — outside sb-rescue a Task's turn ending asks for not
   } finally {
     r.rescue.stop(true);
     rmSync(r.repo, { recursive: true, force: true });
+  }
+});
+
+/**
+ * `promoteWhenIdle` with the real `askPromotion` behind it, and no daemon: a hold for Tasks that have ended, and a
+ * `promotionFirst` that answers only when the test says so (`answer`, after it wrote what it decided).
+ */
+const idleAsk = () => {
+  const hold = { tag: "v0.2.0", failed: false, tasks: true, reason: "Task が動いている", since: 1 };
+  const notes: string[] = [];
+  const asked: string[] = [];
+  let answer!: (why: string | null) => void;
+  const sc = {
+    promotionHold: hold, promotionDrain: { state: "drain", tag: "v0.2.0", since: 1 }, promotionAsking: null, idleRetry: null, opts: {}, stopped: false,
+    drainBusy: () => 0, metaWorkspace: () => ({ id: "meta" }), scheduler: { note: (line: string) => void notes.push(line) },
+    promotionFirst: (_meta: unknown, { by }: { by: string }) => { asked.push(by); return new Promise<string | null>((r) => (answer = r)); },
+    askPromotion: (by: "check" | "backlog-next" | "idle") => askPromotion(sc as never, by),
+    promoteWhenIdle: () => promoteWhenIdle(sc as never),
+  };
+  const answered = async (why: string | null) => { answer(why); await Bun.sleep(1); clearTimeout((sc.idleRetry as ReturnType<typeof setTimeout> | null) ?? undefined); };
+  return { sc, hold, notes, asked, answered };
+};
+
+test("promote: when idle — the hold stays while the ask has no answer, and a second Task ending meanwhile adds neither a request nor a line", async () => {
+  // the ask is the one `promoteWhenIdle` starts, or an interval check already under way that it joins
+  for (const first of [null, "check"] as const) {
+    const { sc, hold, notes, asked, answered } = idleAsk();
+    if (first) void sc.askPromotion(first);
+    sc.promoteWhenIdle();
+    expect(sc.promotionHold).toBe(hold);
+    sc.promoteWhenIdle();
+    expect(asked).toEqual([first ?? "idle"]);
+    // taken: the hold is gone and the restart is awaited
+    sc.promotionHold = null as never;
+    sc.promotionDrain = { state: "asked", tag: "v0.2.0", since: 1 };
+    await answered("v0.2.0 の昇格を依頼");
+    expect(notes).toEqual(["バックログを進める: Task が空いたので v0.2.0 の昇格を依頼"]);
+    expect(sc.promotionHold).toBeNull();
+    expect(sc.idleRetry).toBeNull();
+  }
+});
+
+test("promote: when idle — an ask that decided nothing or was not taken is tried again with its hold, and a new wait is left as decided", async () => {
+  for (const [written, retried] of [["nothing", true], ["not taken", true], ["a new wait", false]] as const) {
+    const { sc, hold, answered } = idleAsk();
+    sc.promoteWhenIdle();
+    const next = { ...hold, reason: "差分を確認中" };
+    if (written === "not taken") sc.promotionHold = null as never;
+    if (written === "a new wait") sc.promotionHold = next;
+    await answered(null);
+    expect(sc.promotionHold).toBe(written === "a new wait" ? next : hold);
+    expect(sc.idleRetry !== null).toBe(retried);
   }
 });
 

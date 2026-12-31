@@ -151,7 +151,7 @@ export function markUnconfirmed(items: BacklogItem[], proceeding: ProceedingQues
 
 /**
  * `shownRecords`, only those judging PBI `pbi`'s waits reads: what is stored under the numbers of the PBI, its Tasks,
- * whatever one of its /pbi-complete marks names and the parents of those. Copying every record for one PBI is too slow
+ * whatever one of its /pbi-complete marks names and the parents of those. Going through every record for one PBI is too slow
  * for a Task's screen.
  */
 export function waitRecordsOf(db: Db, source: BacklogSource, pbi: number): BacklogRecord[] {
@@ -213,7 +213,9 @@ export function waitReaderOf(db: Db, ws: Pick<BacklogWorkspace, "id">, source: B
       prTargets.set(r.remote.number, { kind: "pr", state: r.remote.state, isDraft: r.remote.isDraft, labels: r.remote.labels, closes: pullIssues(r.remote), mergeCommit: r.remote.mergeCommit, stateReason: null, confirmOnly: false });
     }
     else if (r.objectKind === "comment" && r.remote) {
-      comments.set(r.remote.issue, [...(comments.get(r.remote.issue) ?? []), r.remote]);
+      const list = comments.get(r.remote.issue);
+      if (list) list.push(r.remote);
+      else comments.set(r.remote.issue, [r.remote]);
       commentIds.set(r.remote, r.externalId);
     }
   }
@@ -272,25 +274,24 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   const now = opts.now ?? Date.now();
   const read = waitReaderOf(db, ws, source, records, opts);
   const { issues, comments, readOf, ids, waitingChildren, unread, commentsOf, ended, claimTask } = read;
-  const targets = new Map<number, WaitTarget>();
+  // what each waited-for number is, judged when first asked: judging every Issue's body for the few numbers named is too slow
+  const judgedTargets = new Map<number, WaitTarget | undefined>();
+  const target = (n: number) => {
+    if (!judgedTargets.has(n)) judgedTargets.set(n, read.targetOf(n));
+    return judgedTargets.get(n);
+  };
+  const targets = { get: target, has: (n: number) => target(n) !== undefined };
   const fields = new Map<number, RawBacklogIssue["projectItems"]["nodes"]>();
   const pulls: Array<NonNullable<Extract<BacklogRecord, { objectKind: "pull-request" }>["remote"]>> = [];
   const statuses = new Map<number, string | number | null>();
   for (const r of records) {
-    if (r.objectKind === "pull-request" && r.remote) {
-      targets.set(r.remote.number, read.targetOf(r.remote.number)!);
-      pulls.push(r.remote);
-    }
+    if (r.objectKind === "pull-request" && r.remote) pulls.push(r.remote);
     // the Project the workspace reads, by owner (GitHub ignores its case; the URL is written by hand) and number:
     // another owner's Project #n is another Project
     else if (r.objectKind === "project-item" && r.remote && r.remote.owner.toLowerCase() === source.project.owner.toLowerCase() && r.remote.project === source.project.number) {
       fields.set(r.remote.issue, projectNodes(r.remote));
       statuses.set(r.remote.issue, r.remote.fields.Status ?? null);
     }
-  }
-  for (const n of issues.keys()) {
-    const t = read.targetOf(n);
-    if (t) targets.set(n, t);
   }
 
   const items: BacklogItem[] = [];
@@ -477,11 +478,29 @@ export function changesOf(workspaceId: string, issues: Iterable<BacklogIssueData
 export function shownRecords(db: Db, source: BacklogSource, kind?: BacklogRecord["objectKind"], keep: (r: BacklogRecord) => boolean = () => true): BacklogRecord[] {
   const member = new Map(db.listPendingBacklogOperations(source).filter((o) => o.kind === "set" && o.field === "member").map((o) => [o.target, o.payload]));
   return db.listBacklogRecords(source, kind).flatMap((r) => {
-    const v = keep(r) ? shown(r) : null;
-    const value = v && (r.objectKind === "issue" || r.objectKind === "comment") ? { ...v, body: withoutMarker((v as { body: string }).body) } : v;
-    // read like a record GitHub answered with that value
-    return value && !(r.objectKind === "project-item" && member.get(r.externalId) === false) ? [{ ...r, remote: value, local: null, fetchState: "fetched" } as BacklogRecord] : [];
+    const seen = keep(r) ? shownOnce(r) : null;
+    // whether an edit takes it out of the Project is not the record's own value: looked at every time
+    return seen && !(r.objectKind === "project-item" && member.get(r.externalId) === false) ? [seen] : [];
   });
+}
+
+/** What `shownOnce` made of each frozen record. A record that changes is another object, so nothing has to be thrown away. */
+const shownMemo = new WeakMap<BacklogRecord, BacklogRecord | null>();
+
+/**
+ * One record as `shownRecords` shows it, but for the Project removal; null = it shows nothing. It is frozen, and of a
+ * frozen record (the DB's kept copy) it is made once and shared by every reader: reading every body of a large backlog
+ * again each time is too slow.
+ */
+function shownOnce(r: BacklogRecord): BacklogRecord | null {
+  const known = shownMemo.get(r);
+  if (known !== undefined) return known;
+  const v = shown(r);
+  const value = v && (r.objectKind === "issue" || r.objectKind === "comment") ? { ...v, body: withoutMarker((v as { body: string }).body) } : v;
+  // read like a record GitHub answered with that value
+  const out = value ? Object.freeze({ ...r, remote: Object.freeze(value), local: null, fetchState: "fetched" } as BacklogRecord) : null;
+  if (Object.isFrozen(r)) shownMemo.set(r, out);
+  return out;
 }
 
 /**

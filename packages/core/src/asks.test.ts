@@ -55,6 +55,7 @@ describe("parseAskBlock", () => {
       recommendation: { choice: "A", why: "画面を増やさない" },
       place: { text: "Task #9", pr: null, reasons: [], diff: null },
       mockupTask: null,
+      background: null,
     });
     // a reply's `**確認**:` is not read: an operational check comes from the question tool only
     expect(parseAskBlock("前置き\n\n**確認**: PR #12 をマージしてよいか\n**選択肢**:\n- A: マージする\n").question).toBeNull();
@@ -62,12 +63,38 @@ describe("parseAskBlock", () => {
 
   test("text without a recommendation has recommendation null; text without the form has nothing", () => {
     expect(parseAskBlock("**問い**: 続けるか").recommendation).toBeNull();
-    expect(parseAskBlock("終わりました。")).toEqual({ question: null, choices: [], grants: [], recommendation: null, place: null, mockupTask: null });
+    expect(parseAskBlock("終わりました。")).toEqual({ question: null, choices: [], grants: [], recommendation: null, place: null, mockupTask: null, background: null });
   });
 
   test("place: **止めた場所** gives its text and the first PR it names; a place without a PR has pr null", () => {
     expect(parseAskBlock("**問い**: マージしてよいか\n**止めた場所**: PR #12（+40/-3）、PR #13 の下").place).toEqual({ text: "PR #12（+40/-3）、PR #13 の下", pr: 12, reasons: [], diff: "+40/-3" });
     expect(parseAskBlock("**問い**: どちらか\n**止めた場所**: Task #9 の手順 2").place).toEqual({ text: "Task #9 の手順 2", pr: null, reasons: [], diff: null });
+  });
+});
+
+describe("background", () => {
+  const BODY = ["## 判断待ち", "**背景**: 置き換える前提で書いた。", "", "呼び出し元が 2 つあった", "- 画面と API", "**問い**: どちらか", "**選択肢**:", "- A: 置き換える", "- B: 足す"].join("\n");
+
+  test("parseAskBlock reads **背景** over the lines up to the next field as the background", () => {
+    const read = parseAskBlock(BODY);
+    expect(read.background).toBe("置き換える前提で書いた。\n\n呼び出し元が 2 つあった\n- 画面と API");
+    expect(read).toMatchObject({ question: "どちらか", choices: ["A: 置き換える", "B: 足す"] });
+    // a field this reads nothing from, and a heading, end it too; the value may start on the next line
+    expect(parseAskBlock("**背景**:\n次の行から\n**影響**: 大きい").background).toBe("次の行から");
+    expect(parseAskBlock("**背景**: 一行\n## 別の節\n本文").background).toBe("一行");
+    expect(parseAskBlock("**背景**:\n\n**問い**: どちらか").background).toBeNull();
+  });
+
+  test("background is on an open and a held question, not on one the work went on from once answered or gone", () => {
+    const decided = (over: Partial<BacklogItem> = {}) => asksFromBacklog([item({ number: 3, stage: "needs-decision", decision: { body: BODY, at: "2026-10-07T10:00:00Z", issue: 3 }, ...over })], NOW)[0]!;
+    expect(decided().background).toStartWith("置き換える前提");
+    expect(decided({ heldAt: "2026-10-07T11:00:00Z" }).background).toStartWith("置き換える前提");
+    const q: ProceedingQuestion = { workspaceId: "ws_meta", workspaceName: "switchboard", issue: { number: 3, url: `${ISSUES}/3` }, pbi: { number: 3, title: "p", url: `${ISSUES}/3`, open: true }, at: "2026-10-07T10:00:00Z", body: BODY, answer: null, withdrawn: null, closedAt: null, recorded: true };
+    expect(proceedingAsks([q], NOW)[0]!.background).toStartWith("置き換える前提");
+    expect(proceedingAsks([{ ...q, answer: { at: "2026-10-07T11:00:00Z", body: "## 回答\nA" } }], NOW)[0]).toMatchObject({ state: "answered", background: null });
+    expect(proceedingAsks([{ ...q, pbi: { ...q.pbi, open: false } }], NOW)[0]).toMatchObject({ state: "resolved", background: null });
+    const gone = withGone([decided()], { endOf: () => ({ kind: "issue", state: "CLOSED", at: NOW }), newerStageDone: () => null, jobEnded: () => null, laterRunDone: () => null }, NOW)[0]!;
+    expect(gone).toMatchObject({ state: "resolved", background: null });
   });
 });
 
@@ -683,6 +710,24 @@ describe("answersOf: a wait past its limit", () => {
     const a = overOf([stop({ id: "s1", reason: "transient", state: "retrying", conditions: unmet("job#3") })], [["job", "job#3"]]).find((x) => x.kind === "wait")!;
     expect(a).toMatchObject({ choices: ["止める"], answers: ["choice"], next: WAIT_RETRYING_NEXT });
     expect(WAIT_RETRYING_NEXT).toContain("再試行中なので、待ち続けるならこのまま何もしない");
+  });
+});
+
+describe("rankAsks: tier", () => {
+  test("tier: the person's questions go now, hands, none, before how many they let go on; the same tier keeps its order, the other groups are not moved by it", () => {
+    const [base] = asksFromBacklog([item({ number: 5, stage: "needs-decision", decision: { body: DECISION, at: "2026-10-07T10:00:00Z", issue: 5 } })], NOW);
+    const q = (id: string, tier: Ask["tier"], at: number, over: Partial<Ask> = {}): Ask => ({ ...base!, id, tier, at, pbi: null, issue: null, ...over });
+    const waiter = item({ number: 9, prereqs: [{ number: 7, state: "pending" } as BacklogItem["prereqs"][number]] });
+    const asks = [
+      q("none", "none", NOW),
+      q("hands-old", "hands", NOW - 2, { pbi: { number: 7, title: "t", url: "u" } }),
+      q("auto-hands", null, NOW + 1, { needs: "auto" }),
+      q("hands-new", "hands", NOW - 1),
+      q("now-old", "now", NOW - 4),
+      q("now-new", "now", NOW - 3),
+      q("auto-new", null, NOW + 2, { needs: "auto" }),
+    ];
+    expect(rankAsks(asks, [waiter]).map((a) => a.id)).toEqual(["now-new", "now-old", "hands-new", "hands-old", "none", "auto-hands", "auto-new"]);
   });
 });
 

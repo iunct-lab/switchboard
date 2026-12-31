@@ -1015,6 +1015,25 @@ try {
   };
   const waiting = await promotionShown();
   assert(waiting.text === `v0.2.0 の昇格待ち: 動いている・待っている Task ${busyTasks()} 件が終わると入る` && waiting.href === null && promoted.length === 0, `waiting: ${JSON.stringify(waiting)}`);
+  // the band and the line are made from one value: the wait read with the Backlog is in the band too, and when the health the
+  // app reads again says the restart was asked for, and then that it is over, the line on the open screen follows without 再読込 (sb-rescue does not answer while asked: the line has only the band's value, and neither goes)
+  const bandText = () => evaluate(`document.querySelector('.promotion-drain summary')?.textContent ?? ""`) as Promise<string>;
+  await until(async () => (await bandText()).includes("v0.2.0 の昇格待ち") || null, "the band says the same wait");
+  await evaluate(`(() => { window.realFetch = window.fetch; window.drainSaid = { tag: "v0.2.0", since: Date.now(), asked: Date.now(), queued: 0 };
+    window.fetch = async (...a) => { const path = new URL(a[0]?.url ?? a[0], location.href).pathname; if (path === "/api/daemon/release" && window.drainSaid) { window.unread = (window.unread ?? 0) + 1; return Response.json({ managed: false, error: "sb-rescue did not answer" }); } const r = await window.realFetch(...a); const key = { "/api/health": "promotionDrain", "/api/daemon/release": "drain" }[path];
+      return key ? new Response(JSON.stringify({ ...(await r.json()), [key]: window.drainSaid, ...(key === "drain" ? { hold: null } : {}) }), { status: r.status, headers: { "content-type": "application/json" } }) : r; }; })()`);
+  const rereadHealth = () => evaluate(`document.dispatchEvent(new Event("visibilitychange"))`);
+  const lineText = () => evaluate(`document.querySelector('.backlog .promotion')?.textContent ?? ""`) as Promise<string>;
+  await rereadHealth();
+  const askedText = "v0.2.0 の昇格中。新しいターンは再起動後に始まります";
+  await until(async () => ((await lineText()) === askedText && (await bandText()).includes(askedText)) || null, "the line and the band say the restart was asked for, without 再読込");
+  await until(async () => (await evaluate(`window.unread ?? 0`)) || null, "the release read again without an answer");
+  await Bun.sleep(300);
+  assert((await lineText()) === askedText && (await bandText()).includes(askedText), `an answer without the status cleared the wait: ${JSON.stringify([await lineText(), await bandText()])}`);
+  await evaluate(`window.drainSaid = null`);
+  await rereadHealth();
+  await until(async () => ((await lineText()) === "" && (await bandText()) === "") || null, "the line does not go back to the old wait once it is over");
+  await evaluate(`window.fetch = window.realFetch`);
   releaseHistory.unshift({ ts: Date.now(), action: "auto-rollback", from: tagged, to: running, ok: false, reason: "went back by itself: health" });
   const failed = await until(async () => { const l = await promotionShown(); return l.text.startsWith("昇格に失敗した版のまま") ? l : null; }, "failed promotion line");
   assert(failed.text === "昇格に失敗した版のまま: v0.2.0 救援画面 →" && failed.href === `${rescueUrl}/` && failed.target === "_blank" && promoted.length === 0, `failed: ${JSON.stringify(failed)}`);

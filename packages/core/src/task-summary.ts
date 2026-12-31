@@ -1,4 +1,4 @@
-import type { AgentEvent, EventEnvelope, OverviewBacklog, OverviewSettings, RunnerAdapter, RunnerId, OverviewSummary } from "@switchboard/protocol";
+import { isRecommendedChoice, type AgentEvent, type EventEnvelope, type OverviewBacklog, type OverviewSettings, type RunnerAdapter, type RunnerId, type OverviewSummary } from "@switchboard/protocol";
 import type { WithChoice } from "./settings-choice.ts";
 import { transcriptLines } from "./recap.ts";
 import { jsonCandidates, oneLine, readOnlyMode, runSuggestionTurn } from "./suggest-llm.ts";
@@ -64,6 +64,8 @@ function askInstruction(turnEnded: boolean): string[] {
     "  - 返答が候補を挙げていれば、それを短い答えにして使う。挙げていなくても、聞かれている答えの形から候補を作る（はい／いいえ、どれか 1 つ、確認した／違う、など）。自由に書くしかない問いは、返答が名前を挙げた候補か「まだ」のような短い答えだけにする。作れなければ choices は空",
     "  - 何も求めていない・待っているだけ・後で聞くと書いた返答、作業の報告だけの返答は null。「許可します」の形の答えは作らない",
     "  - ask は最後の返答だけで決める。前の要約の問いは写さない",
+    "  - background（何の話か・何が決まると進むか。200 字以内）と recommendation（choices の 1 つ choice と、その理由 why）は、返答に書いてあるときだけ足す。書いていなければ欄ごと省き、自分で考えて作らない",
+    "  - 答える前に、利用者が画面の外で準備・操作・実物の確認をしないといけないときは hands を true にする（要らなければ欄ごと省く）。例: 「配備した版を実機で開いて、ボタンが出るか確認してください」→ {\"question\": \"実機でボタンが出るか\", \"choices\": [\"出る\", \"出ない\"], \"hands\": true}",
     "  - 例 1（候補を挙げた返答）: 「案 A（今のまま）と案 B（分ける）があります。どちらで進めますか」→ {\"question\": \"案 A と案 B のどちらで進めるか\", \"choices\": [\"案 A で進める\", \"案 B で進める\"]}",
     "  - 例 2（候補を挙げていない返答）: 「この機械で週次の同期を 1 回実行してよいですか」→ {\"question\": \"この機械で週次の同期を 1 回実行してよいか\", \"choices\": [\"はい\", \"いいえ\"]}",
     "  - 例 3（何も求めていない返答）: 「実装が終わり、PR を出しました。レビューを待っています」→ null",
@@ -80,7 +82,7 @@ export function buildSummaryPrompt(input: SummaryInput, chars: number): string {
   return [
     "あなたはエージェントのタスクの記録を読み、いまの状況を要約します。JSON だけを返してください。",
     "ほかの文章・コードブロック・前置きは書かないこと。記録に無いことは書かない。",
-    `形式: {"now": "<いま何をしている途中か。1 文>", "next": "<次にすること。1 文>", "done": ["<これまでに済ませたこと>", …（5 つまで）], "changes": [{"at": "HH:MM（記録の時刻。分からなければ空）", "text": "<方針を切り替えた・想定外が起きたこと>"}], "ask": {"question": "<利用者に求めていること。1 文>", "choices": ["<そのまま返信として送れる答え>", …（0〜4 個）]} か null}`,
+    `形式: {"now": "<いま何をしている途中か。1 文>", "next": "<次にすること。1 文>", "done": ["<これまでに済ませたこと>", …（5 つまで）], "changes": [{"at": "HH:MM（記録の時刻。分からなければ空）", "text": "<方針を切り替えた・想定外が起きたこと>"}], "ask": {"question": "<利用者に求めていること。1 文>", "choices": ["<そのまま返信として送れる答え>", …（0〜4 個）], "background": "<返答に書いてあるときだけ>", "recommendation": {"choice": "<返答が推す choices の 1 つ>", "why": "<理由>"}（返答に書いてあるときだけ）} か null}`,
     "- changes は、案をやめて別の案にした・失敗して進め方を変えた・利用者の指示で向きが変わった、といった切り替えだけ。無ければ空の配列",
     "- changes は新しい 20 まで",
     "- 各文は日本語で 100 字以内",
@@ -137,14 +139,21 @@ export function summaryLines(events: EventEnvelope[], afterSeq: number, maxChars
 
 const sentence = (v: unknown): string => (typeof v === "string" ? oneLine(v).slice(0, SENTENCE_CHARS) : "");
 
-/** The question and choices of the answer's `ask`: a question of 200 characters, up to 4 choices of 200; a non-string or empty one is dropped, an empty question is no ask. */
-function parseAsk(v: unknown): { question: string; choices: string[] } | null {
-  const o = v as { question?: unknown; choices?: unknown } | null;
+/**
+ * The answer's `ask`: a question of 200 characters, up to 4 choices of 200, a background of 200; a non-string or empty one is
+ * dropped, an empty question is no ask. A recommendation that names none of the choices is dropped. `hands` is kept only when true.
+ */
+function parseAsk(v: unknown): OverviewSummary["ask"] {
+  const o = v as { question?: unknown; choices?: unknown; background?: unknown; hands?: unknown; recommendation?: { choice?: unknown; why?: unknown } | null } | null;
   if (!o || typeof o !== "object") return null;
   const question = sentence(o.question);
   if (!question) return null;
   const choices = Array.isArray(o.choices) ? o.choices.map(sentence).filter(Boolean).slice(0, MAX_CHOICES) : [];
-  return { question, choices };
+  const background = sentence(o.background);
+  const named = sentence(o.recommendation?.choice);
+  // kept as the choice's own text, however the answer named it
+  const choice = named ? (choices.find((c) => c === named) ?? choices.find((c) => isRecommendedChoice(c, { choice: named }))) : undefined;
+  return { question, choices, ...(background ? { background } : {}), ...(choice ? { recommendation: { choice, why: sentence(o.recommendation!.why) } } : {}), ...(o.hands === true ? { hands: true } : {}) };
 }
 
 /** The first JSON object with a non-empty `now` (same scan as `parseJudgement`, which also skips the echoed format line). Missing fields come in empty; over the caps, the newest `done` and `changes` are kept (the prompt asks to append to the previous ones). */
@@ -167,8 +176,8 @@ export function parseSummary(text: string, turnEnded = true): OverviewSummary {
       : [];
     const now = sentence(o.now);
     if (!now) continue;
-    // `ask` is always present in what is made (null = none), so that a summary without it is known to be an older one
-    return { now, next: sentence(o.next), done, changes, ask: turnEnded ? parseAsk(o.ask) : null };
+    // `ask` is present only when the last reply was read for one (null = it asks nothing): mid-turn it is left out, as in an older summary
+    return { now, next: sentence(o.next), done, changes, ...(turnEnded ? { ask: parseAsk(o.ask) } : {}) };
   }
   throw new Error(`no summary in the answer: ${oneLine(text).slice(0, 200)}`);
 }

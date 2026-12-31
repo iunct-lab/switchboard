@@ -316,8 +316,8 @@ export function diskNote(hold: PromotionHold | null): { tag: string; title: stri
  * The once-a-day notice of a promotion held for running Tasks: only a hold that began before the approval-window
  * schedule's last firing (`firedAt`, 00:00 UTC), so a hold is told at the next firing after it began and a new tag
  * waits for the next day. A failed tag is told by its own ## 判断待ち; no Task running = promoteWhenIdle promotes it.
- * `at` = the hold's `since`: the notice's id, so the same hold back after a moment without it (promoteWhenIdle clears it
- * before asking again) is the same notice, not a second one that day. null = no notice.
+ * `at` = the hold's `since`: the notice's id, so the same hold back after a moment without it (a request not taken clears it
+ * until promoteWhenIdle puts it back) is the same notice, not a second one that day. null = no notice.
  */
 export function promotionNote(hold: PromotionHold | null, busyTasks: number, firedAt: number | null, now: number): { title: string; body: string; at: number } | null {
   if (!hold || hold.failed || hold.tasks === false || busyTasks <= 0 || firedAt === null || firedAt < hold.since) return null;

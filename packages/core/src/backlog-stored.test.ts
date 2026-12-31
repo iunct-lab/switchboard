@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { BacklogEditInput, type BacklogIssueData, type BacklogItem, type BacklogSource } from "@switchboard/protocol";
 import { autoHeldOf } from "./server/start.ts";
 import { PROCEED_CONFIRMED, PROCEED_OVERTURNED, proceedAnswerLine, proceedingAnswer, ANSWER_HEADING } from "./backlog-comments.ts";
-import { storedEnds } from "./backlog-stored.ts";
+import { shownRecords, storedEnds } from "./backlog-stored.ts";
 import { answerStoredDecision, BacklogEditError, createStoredIssue, editStoredIssue, commentStoredIssue } from "./backlog-edit.ts";
 import { askWithdrawnPrereqs, mergePrereqs, prereqOf } from "./backlog-waits.ts";
 import { isUnblocked, overlapIn, pickNext, heldIn, autoActionsOf, flowCounted, notResumed } from "./backlog-pick.ts";
@@ -1598,5 +1598,90 @@ describe("withdrawn questions", () => {
     const stop = startSentShrink(db, {});
     stop();
     expect(state(ws)).toEqual([[Q1, W]]);
+  });
+});
+
+describe("the list after a change", () => {
+  const NOW = Date.parse("2026-10-09T00:00:00Z");
+  const AFTER = "2026-10-10T00:00:00Z";
+  const PR: BacklogSnapshotEntry = { objectKind: "pull-request", externalId: "PR_60", fetchState: "fetched", remote: { number: 60, state: "MERGED", isDraft: false, labels: [], closes: [], mergeCommit: "m60", updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: "2026-10-01T00:00:00Z", head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null } };
+  const world = () => imported([
+    issue(20, ["type:pbi"], { subIssues: [22] }), item(20, { Status: "Ready" }),
+    issue(22, ["type:task"], { parent: 20, body: "触る場所: `src/a.ts`" }), PR,
+    issue(21, ["type:pbi"], { body: "**前提**: #60（リリース）" }), item(21, { Status: "Ready" }), comment(21, "c21", `<!-- pbi-complete:release waits=22 after=${AFTER} -->`, "2026-10-02T00:00:00Z"),
+    issue(23, ["type:pbi", "needs-decision"]), comment(23, "c23", "## 判断待ち\nどうする", "2026-10-03T00:00:00Z"),
+  ]);
+
+  /** What the daemon answers from `d`: the stored read, then the stage Tasks of each item (withActive). */
+  const view = (d: Db, ws: { id: string; name: string; path: string }, at: { now: number; released: boolean }) => {
+    const working = d.workingStageIssues(ws.id);
+    const stage = d.activeStageIssues(ws.id);
+    const read = readStoredBacklog(d, ws, { now: at.now, released: () => at.released, runningSince: NOW - 1000, active: (n) => working.has(n), parked: (n) => !working.has(n) && stage.has(n) });
+    const sc = { db: d, activeStageTask: (w: string, n: number) => d.activeStageTask(w, n), mockupsOf: () => [] } as never;
+    return { ...read, items: withActive(sc, { fetchedAt: 0, items: read.items, errors: [], changes: [], syncs: [] }).items };
+  };
+
+  test("each change is in the next read, the same as a database opened anew reads it", () => {
+    const ws = world();
+    const at = { now: NOW, released: false };
+    let last = view(db, ws, at);
+    const changed = (what: string) => {
+      const kept = view(db, ws, at);
+      const fresh = new Db(join(dir, "switchboard.db"));
+      try {
+        expect({ what, view: kept }).toEqual({ what, view: view(fresh, ws, at) });
+      } finally {
+        fresh.close();
+      }
+      // a step that changes nothing would compare nothing
+      expect({ what, view: kept }).not.toEqual({ what, view: last });
+      last = kept;
+    };
+    const stored = (records: BacklogSnapshotEntry[]) => db.putBacklogSnapshot(SOURCE, { records, cursor: null, syncedAt: 5000 });
+
+    stored([issue(20, ["type:pbi", "needs-decision"], { body: "本文を直した", subIssues: [22] })]);
+    changed("an Issue's body and labels");
+    stored([issue(22, ["type:task"], { parent: 20, body: "触る場所: `src/a.ts`", state: "CLOSED", closedAt: "2026-10-05T00:00:00Z" })]);
+    changed("an Issue's state");
+    // against a value too: what was judged once and kept for the process would read the same from both databases
+    expect(last.items.find((i) => i.number === 21)!.waits).toMatchObject([{ number: 22, state: "met" }]);
+    stored([comment(20, "c20", "## 判断待ち\n問い", "2026-10-04T00:00:00Z")]);
+    changed("a comment");
+    answerStoredDecision(db, SOURCE, 23, "B で", Date.parse("2026-10-05T00:00:00Z"), { question: { at: "2026-10-03T00:00:00Z" }, screen: true, heads: {} });
+    changed("an answer");
+    editStoredIssue(db, SOURCE, 20, { title: "直した題" }, Date.parse("2026-10-06T00:00:00Z"));
+    changed("an edit not sent yet");
+    db.applyBacklogEdit(SOURCE, { records: [], operations: [{ issue: "I_20", targetKind: "project-item", target: "PVTI_acme_20", kind: "set", field: "member", payload: false, base: true }] });
+    changed("an edit that takes it out of the Project");
+
+    // the row of a Task of an Issue not stored, taken as the pattern of this one's
+    db.insertTask({ ...endedStage(ws, 99, "2026-10-07T00:00:00Z", "2026-10-07T01:00:00Z"), id: "t_run", status: "running", stage: { issue: 20, action: "complete" } });
+    changed("a stage Task starts");
+    expect(last.items.find((i) => i.number === 20)!.activeTaskId).toBe("t_run");
+    db.updateTask("t_run", { status: "error", resumeAt: NOW + 3_600_000 });
+    changed("its resume is only planned (parked)");
+    db.updateTask("t_run", { resumeAt: null });
+    changed("it ends");
+    expect(last.items.find((i) => i.number === 20)!.activeTaskId).toBeNull();
+
+    at.now = Date.parse(AFTER) + 1;
+    changed("the after: date passes");
+    at.released = true;
+    changed("the release holds the prerequisite (promotion)");
+  });
+
+  test("a stored record is shown as one frozen object until it changes; an edit out of the Project hides it all the same", () => {
+    world();
+    const of = (id: string) => shownRecords(db, SOURCE).find((r) => r.externalId === id);
+    const before = of("I_20")!;
+    expect(of("I_20")).toBe(before);
+    expect([Object.isFrozen(before), Object.isFrozen(before.remote)]).toEqual([true, true]);
+    editStoredIssue(db, SOURCE, 20, { title: "直した題" });
+    expect(of("I_20")).not.toBe(before);
+    expect(of("I_20")!.remote).toMatchObject({ title: "直した題" });
+    const held = of("PVTI_acme_20");
+    expect(held).toBeDefined();
+    db.applyBacklogEdit(SOURCE, { records: [], operations: [{ issue: "I_20", targetKind: "project-item", target: "PVTI_acme_20", kind: "set", field: "member", payload: false, base: true }] });
+    expect(of("PVTI_acme_20")).toBeUndefined();
   });
 });

@@ -60,6 +60,10 @@ A merge permission, a tool approval, a choice that carries a permission sentence
 
 The conductor asks for a question's card with `show`, and a refused answer brings it too. `show` records no answer and no permission. An answer the person already gave in words is shown as chosen, and stops there: the choice is the model's reading of the words, and the press is what records it, with the passkey where that login is on. One press sends the chosen questions one by one through the same route as any button. A question that permits something is not among them: it is answered on its own card, where what it permits is read.
 
+A question the work went on from on its recommended choice is answered by words, to confirm it or to overturn it, with the passkey login on or off, although its button asks for the passkey again. Such a question is written only where a wrong choice can be fixed afterwards, and words already answer the heavier ones, where the work stopped and waits. So a button for the lighter question only made the person find it on another screen and say the same thing again.
+
+A change of what is public is different: it is not undone by a later fix. The app does not guess it from the wording of a question, which would both miss some and catch others. A choice that makes such a change carries a permission sentence, as the rules for writing a question require, and the app refuses words for every question that has one. A question written without the sentence is not refused by the app; only the conductor's instructions keep words from answering it.
+
 ## When a new session takes over
 
 The next turn starts a new session when the last API call's context is over `conductor.rotateTokens`, or when the conversation has been quiet for `conductor.rotateIdleMs` (the defaults are in `packages/protocol/src/model/settings.ts`).

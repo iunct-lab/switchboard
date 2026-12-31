@@ -2001,21 +2001,36 @@ test("ledgerSummary: quota rows carry a short account name, never the stored one
   const now = Date.parse("2026-11-10T03:00:00Z");
   db.upsertQuota("claude", "five_hour", 0.2, 0, now);
   db.upsertQuota("claude", "five_hour", 0.9, 0, now, "bbbbbbbbbbbbbbbb");
-  const row = (taskId: string, ts: number, costUsd: number, billedUsd = 0) => ({ session: null, taskId, runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, billing: billedUsd > 0 ? "console" as const : "claude.ai" as const, source: "reported", ts });
+  const row = (taskId: string, ts: number, costUsd: number, billedUsd = 0, billing: "claude.ai" | "console" | "bedrock" = billedUsd > 0 ? "console" : "claude.ai") => ({ session: null, taskId, runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, billing, source: "reported", ts });
   db.insertTask(machineTask("t-here", null) as never);
-  db.insertLedger(row("t-here", now - 1000, 2, 1));
-  // a machine that holds only its own Tasks has the one line
-  expect(db.ledgerSummary(now).byMachine).toEqual([{ machine: null, todayUsd: 2, weekUsd: 2, billedTodayUsd: 1, billedWeekUsd: 1 }]);
+  db.insertLedger(row("t-here", now - 1000, 1.5, 1));
+  db.insertLedger(row("t-here", now - 1000, 0.5, 0, "bedrock"));
+  // a machine that holds only its own Tasks has the one line per billing kind
+  expect(db.ledgerSummary(now).byMachine).toEqual([
+    { machine: null, billing: "bedrock", todayUsd: 0.5, weekUsd: 0.5, billedTodayUsd: 0, billedWeekUsd: 0 },
+    { machine: null, billing: "console", todayUsd: 1.5, weekUsd: 1.5, billedTodayUsd: 1, billedWeekUsd: 1 },
+  ]);
   db.insertTask(machineTask("t-pc", "pc") as never);
   db.insertLedger(row("t-pc", now - 1000, 3));
-  db.insertLedger(row("t-pc", now - 3 * 24 * 3600 * 1000, 5)); // this week, not today
+  db.insertLedger(row("t-pc", now - 3 * 24 * 3600 * 1000, 5, 0, "bedrock")); // this week, not today
   db.insertLedger(row("t-pc", now - 9 * 24 * 3600 * 1000, 100)); // before the week: nowhere
   const s = db.ledgerSummary(now);
   expect(s.quota.map((q) => [q.runner, q.account, q.utilization])).toEqual([["claude", "aaaaaaaa", 0.2], ["claude", "bbbbbbbb", 0.9]]);
   expect(s.byMachine).toEqual([
-    { machine: null, todayUsd: 2, weekUsd: 2, billedTodayUsd: 1, billedWeekUsd: 1 },
-    { machine: "pc", todayUsd: 3, weekUsd: 8, billedTodayUsd: 0, billedWeekUsd: 0 },
+    { machine: null, billing: "bedrock", todayUsd: 0.5, weekUsd: 0.5, billedTodayUsd: 0, billedWeekUsd: 0 },
+    { machine: null, billing: "console", todayUsd: 1.5, weekUsd: 1.5, billedTodayUsd: 1, billedWeekUsd: 1 },
+    { machine: "pc", billing: "bedrock", todayUsd: 0, weekUsd: 5, billedTodayUsd: 0, billedWeekUsd: 0 },
+    { machine: "pc", billing: "claude.ai", todayUsd: 3, weekUsd: 3, billedTodayUsd: 0, billedWeekUsd: 0 },
   ]);
+  // each machine's kinds add up to what the machine spent
+  const ofMachine = (machine: string | null) => s.byMachine.filter((r) => r.machine === machine).reduce((a, r) => [a[0]! + r.todayUsd, a[1]! + r.weekUsd, a[2]! + r.billedTodayUsd, a[3]! + r.billedWeekUsd], [0, 0, 0, 0]);
+  expect([ofMachine(null), ofMachine("pc")]).toEqual([[2, 2, 1, 1], [3, 8, 0, 0]]);
+  // and the machines' today of one kind adds up to that kind's today in the daily rows
+  for (const [billing, today] of [["bedrock", 0.5], ["claude.ai", 3], ["console", 1.5]] as const) {
+    const machines = s.byMachine.filter((r) => r.billing === billing).reduce((a, r) => a + r.todayUsd, 0);
+    const daily = db.ledgerDaily(7, now, billing).filter((r) => r.day === "2026-11-10").reduce((a, r) => a + r.costUsd, 0);
+    expect([billing, machines, daily]).toEqual([billing, today, today]);
+  }
   expect([s.todayUsd, s.weekUsd]).toEqual([5, 10]); // the totals are every machine's
   expect(JSON.stringify(s)).not.toContain("aaaaaaaaaaaaaaaa");
   db.close();

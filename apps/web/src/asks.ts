@@ -6,6 +6,7 @@ import { t } from "./i18n.ts";
 import { panels as pm } from "./i18n/panels.ts";
 import { task as m } from "./i18n/task.ts";
 import { common } from "./i18n/common.ts";
+import { tierOfRow } from "./askTier.ts";
 import { home } from "./i18n/home.ts";
 
 /** 判断待ち: what each kind of question is called on screen. */
@@ -185,8 +186,8 @@ export interface AskRow {
   /** The first question, else the first stop's reason. */
   lead: string | null;
   kinds: Ask["kind"][];
-  /** One of its questions answers with one press. */
-  quick: boolean;
+  /** The frontmost tier of its questions still open (one just answered may come back with the tier it had); null = none of them is the person's to answer. */
+  tier: Ask["tier"];
   unblocks: Ask["unblocks"];
   /** The PBIs that wait for the row's PBI to be done and that no answer of the row lets go on. */
   waiting: Ask["waiting"];
@@ -237,7 +238,7 @@ export function askRows(asks: Ask[]): AskRow[] {
       title: parts[0]!.title ?? { text: parts[0]!.question ?? KIND_LABEL[list[0]!.kind] },
       lead,
       kinds: [...new Set(list.map((a) => a.kind))],
-      quick: list.some(isQuick),
+      tier: tierOfRow(list.filter((a) => a.state === "open" || a.state === "held")),
       unblocks: [...unblocks.values()],
       waiting: [...waiting.values()],
       asks: list,
@@ -251,20 +252,18 @@ export function askRows(asks: Ask[]): AskRow[] {
  * named anew once answered (the time of the answer, and the PBI's number where it was asked on a Task's Issue), so it is
  * matched by its row instead of its id.
  */
-export interface AnsweredHere { id: string; kind: Ask["kind"]; key: string; before: Set<string> }
+export interface AnsweredHere { id: string; kind: Ask["kind"]; key: string; before: Set<string>; /** The tier it was answered in: its row, once nothing is left to answer, stays under that heading (`tierSections`). */ tier?: Ask["tier"] }
 export const answeredHere = (list: Ask[], x: Ask): AnsweredHere => ({
   id: x.id,
   kind: x.kind,
   key: rowKey(x),
+  tier: x.tier,
   before: new Set(list.filter((y) => y.kind === "decision" && y.state === "answered" && rowKey(y) === rowKey(x)).map((y) => y.id)),
 });
 
 /** A question the list has answered that was answered here (the same id, or the row's decision answered since): it stays in its row; one answered elsewhere goes where the list has it. */
 export const answeredInRow = (a: Ask, here: AnsweredHere[]) =>
   a.kind !== "approval" && a.state === "answered" && here.some((h) => h.id === a.id || (h.kind === "decision" && a.kind === "decision" && h.key === rowKey(a) && !h.before.has(a.id)));
-
-/** The rows with a question that answers with one press, the order kept. */
-export const quickRows = (rows: AskRow[]): AskRow[] => rows.filter((r) => r.quick);
 
 /** What a fact the daemon did not record reads as; the 判断待ち screen greys it out. */
 export const UNKNOWN = t(m.unknown);
@@ -287,8 +286,9 @@ export function askFacts(a: Ask): Array<{ label: string; value: string; link?: I
     { label: t(m.factReason), value: a.reason ?? UNKNOWN },
     { label: t(m.factQuestion), value: a.question ?? UNKNOWN },
     ...(a.choices.length ? [{ label: t(m.factChoices), value: a.choices.join("\n") }] : []),
-    // a question tool's options carry their own ` (Recommended)`: the card shows it there, not as a fact
-    ...(a.kind === "check" ? [] : [{ label: t(m.factRecommendation), value: r ? (r.why ? `${r.choice} — ${r.why}` : r.choice) : UNKNOWN }]),
+    // a question tool's options carry their own ` (Recommended)`: the card shows it there, not as a fact; nor is one whose
+    // reason the card says under the recommended button
+    ...(a.kind === "check" || shownWhy(a) !== null ? [] : [{ label: t(m.factRecommendation), value: r ? (r.why ? `${r.choice} — ${r.why}` : r.choice) : UNKNOWN }]),
     { label: t(m.factAfter), value: a.next ?? UNKNOWN },
     ...(a.conditions.length ? [{ label: t(m.factConditions), value: a.conditions.map((c) => `${c.key}: ${c.value}${c.met ? t(m.conditionMet) : ""}`).join("\n") }] : []),
     a.source.url ? { label: t(m.factRecord), value: a.source.label, link: { workspaceId: a.workspace?.id ?? null, url: a.source.url } } : { label: t(m.factRecord), value: a.source.label },
@@ -309,6 +309,13 @@ export interface AnswerButton {
   /** The button's second line: a choice's impact, or what a hold / deny / dismiss does; null = none. */
   sub: string | null;
   primary: boolean;
+}
+
+/** The recommendation's reason as said under the buttons: only where one of them takes the recommendation, else null. */
+export function shownWhy(a: Ask): string | null {
+  const why = a.recommendation?.why;
+  if (!why) return null;
+  return answerButtons(a).some((b) => (b.answer.kind === "choice" ? isRecommendedChoice(b.answer.choice, a.recommendation) : b.answer.kind === "confirm" && a.proceeding)) ? why : null;
 }
 
 /** Where an answer goes: the Issue it is written on (a decision, a confirmation), else the Task it is sent to. */
@@ -366,7 +373,7 @@ export function answerButtons(a: Ask): AnswerButton[] {
   if (a.proceeding) {
     // the recommended choice by its own line when the question lists it (`A: 置き換える`), else as the recommendation names it
     const kept = a.choices.find((x) => isRecommendedChoice(x, a.recommendation));
-    if (takes.has("confirm") && a.recommendation) out.push({ label: t(m.btnKeep, { choice: kept ? choiceParts(kept).head : choiceKey(a.recommendation.choice) }), answer: { kind: "confirm", ok: true }, send: `推奨のまま ${choiceKey(a.recommendation.choice)}` /* sent to the daemon */, grant: null, target, next: t(a.needs === "person" ? m.keepNextHeld : m.keepNext), sub: null, primary: true });
+    if (takes.has("confirm") && a.recommendation) out.push({ label: t(m.btnKeep, { choice: kept ? choiceParts(kept).head : choiceKey(a.recommendation.choice) }), answer: { kind: "confirm", ok: true }, send: `推奨のまま ${choiceKey(a.recommendation.choice)}` /* sent to the daemon */, grant: null, target, next: t(a.needs === "person" ? m.keepNextHeld : m.keepNext), sub: kept ? choiceParts(kept).impact : null, primary: true });
     for (const c of takes.has("choice") ? a.choices.filter((x) => !isRecommendedChoice(x, a.recommendation)) : []) {
       const { head, impact } = choiceParts(c);
       out.push({ label: t(m.btnSwitch, { choice: head }), answer: { kind: "choice", choice: c }, send: c, grant: grantOf(c), target, next: t(m.switchNext), sub: impact, primary: false });
@@ -400,13 +407,6 @@ export function answerButtons(a: Ask): AnswerButton[] {
   }
   return out;
 }
-
-/**
- * 「すぐ答えられる」: the person's to answer (open or held), nothing an answer does not take away, and a button
- * that answers it with one press (answerButtons' primary: 承認して続行, the recommended choice, 確認した). One that sends a
- * grant (a stop's この操作だけ許可して続ける, a recommended choice's ` — 許可: `) is not: it widens what the Task may do.
- */
-export const isQuick = (a: Ask) => groupKeyOf(a) === "person" && a.blockers.length === 0 && answerButtons(a).some((b) => b.primary && b.grant === null);
 
 /** The one line of a question that cannot be answered now (`deferred`): why it waits. */
 export function deferredLine(a: Pick<Ask, "deferred" | "blockers" | "conditions">): string {

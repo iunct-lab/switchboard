@@ -215,11 +215,13 @@ describe("outline build", () => {
     expect(existsSync(join(dir, "outline-state", "place.json"))).toBe(true);
   });
 
-  test("the parts and the buttons of the details draw the figures and change nothing of what a runner is asked", async () => {
+  test("the parts, the buttons, the writes and the starts of the details draw the figures and change nothing of what a runner is asked", async () => {
     const [screen] = DETAILS.screens;
     const drawn = {
       ...DETAILS,
       screens: [{ ...screen!, heads: screen!.heads.map((h) => ({ ...h, when: "rows.length > 0" })), parts: [{ name: "List", line: 1, end: 9, uses: [] }], actions: [{ line: 1, text: "開くボタン" }] }],
+      writes: [{ file: "core/chat.zig", line: 1, to: "マシンのファイル: 会話の記録" }],
+      starts: [{ file: "core/chat.zig", by: [{ kind: "code", file: "core/voice.zig", line: 1 }] }],
     };
     const plain: string[] = [];
     const withParts: string[] = [];
@@ -227,6 +229,8 @@ describe("outline build", () => {
     const parts = await build(makeRepo(drawn), fakeAsk(withParts));
     expect(parts.html).toContain(">開くボタン<");
     expect(flat.html).toContain('aria-label="画面の構造 list.tsx"');
+    expect(flat.html).toContain("書く行を読み取れなかった");
+    for (const s of [">コード core/voice.zig:1<", ">マシンのファイル: 会話の記録（1 行目）<"]) expect(parts.html).toContain(s);
     expect(withParts.length).toBe(2);
     expect(withParts).toEqual(plain);
   });

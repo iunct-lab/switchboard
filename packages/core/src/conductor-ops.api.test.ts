@@ -1,5 +1,6 @@
 // test-reads: packages/core/fixtures/
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { join } from "node:path";
 import { choiceKey, myTurnAsks, type AgentEvent, type AskList, type RunnerAdapter, type RunnerSession, type StartOptions, type Task } from "@switchboard/protocol";
 import { NO_GH, NO_HISTORY, boot, fakeAdapter, fakeGh, j, metaId, overlapReadyGh, queued, startServer, useBacklogDaemon, waitFor, waitsGh } from "./api-test-harness.ts";
@@ -31,7 +32,7 @@ interface Run {
  * `plan.hold` it stays in flight for the test to emit the rest. Any other Task ends its turn at once, but for a prompt
  * with `HOLD` (stays at work), `ASK` (waits on a tool approval) or `QUESTION` (ends on a question of the question tool).
  */
-async function daemon(gh: GhRunner = fakeGh().gh) {
+async function daemon(gh: GhRunner = fakeGh().gh, login?: ReturnType<typeof passkeyLogin>) {
   const plan = { text: "はい", status: "ok" as "ok" | "error", hold: false, fail: false };
   const runs: Run[] = [];
   let sessions = 0;
@@ -73,7 +74,7 @@ async function daemon(gh: GhRunner = fakeGh().gh) {
       return session;
     },
   };
-  const base = await boot(gh, adapter);
+  const base = await boot(gh, adapter, login?.env);
   const c = core!;
   const screen = (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
   const asks = async () => ((await (await fetch(`${base}/api/asks`)).json()) as AskList).asks;
@@ -112,15 +113,31 @@ async function daemon(gh: GhRunner = fakeGh().gh) {
   return { restart, base, core: c, plan, runs, screen, asks, conductor, results, ownerGrants, tasks, write, say, stopped };
 }
 
+/**
+ * The passkey login on, as on the cloud host: `env` for the daemon, and every request to it carries a logged-in screen's
+ * cookie (auth.ts `sessionOk`), the harness's own included. The login's service says the passkey is still registered.
+ */
+function passkeyLogin() {
+  const key = createPrivateKey({ key: Buffer.from(`302e020100300506032b657004220420${"a".repeat(64)}`, "hex"), format: "der", type: "pkcs8" });
+  const body = Buffer.from(`pk1.${Date.now() + 3_600_000}.${Date.now() + 3_600_000}`).toString("base64url");
+  const cookie = `sb_session=${body}.${sign(null, Buffer.from(body), key).toString("base64url")}`;
+  const starter = Bun.serve({ port: 0, fetch: () => Response.json({ loggedIn: true }) });
+  const plain = globalThis.fetch;
+  const spy = spyOn(globalThis, "fetch").mockImplementation(((url: string, init?: RequestInit) => plain(url, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), cookie } })) as typeof fetch);
+  return {
+    env: { SWITCHBOARD_HOST: "0.0.0.0", SWITCHBOARD_SESSION_PUBLIC_KEY: createPublicKey(key).export({ format: "jwk" }).x!, SWITCHBOARD_STARTER_URL: `http://127.0.0.1:${starter.port}/` },
+    [Symbol.dispose]: () => (spy.mockRestore(), void starter.stop(true)),
+  };
+}
+
 /** The bodies of the `## 回答` waiting to be sent to GitHub. */
 const answers = () => queued().flatMap((o) => (o[1] === "comment" ? [(o[3] as { body: string }).body] : []));
 const open = async (d: { asks: () => Promise<AskList["asks"]> }, id: string) => (await d.asks()).find((a) => a.id === id);
 
 /** fakeGh whose question on Issue 306 is rewritten. */
-function rewritten(from: string, to: string): GhRunner {
-  const fake = fakeGh();
+function rewritten(from: string, to: string, base: GhRunner = fakeGh().gh): GhRunner {
   return async (args, cwd) => {
-    const r = await fake.gh(args, cwd);
+    const r = await base(args, cwd);
     return { ...r, stdout: r.stdout.replace(from, to) };
   };
 }
@@ -155,33 +172,25 @@ test("an answer in words answers the question named, with the person's words quo
 
 const PROCEEDING = ["## 判断待ち", "", "**問い**: 読み口をどちらにするか", "**選択肢**:", "- A: 今のまま", "- B: 書き換える", "**推奨**: A — 戻せる", "**進め方**: 推奨で進める — 戻せる変更"].join("\n");
 
-test("a question the work went on from is confirmed or overturned in words, and keeps them", async () => {
-  const d = await daemon(waitsGh({ i304: [[PROCEEDING, "2026-09-25T00:00:00Z"]] }).gh);
-  const decision = (await d.asks()).find((a) => a.proceeding)!;
-  const [r] = await d.say("304 は推奨でいい", fence({ op: "answer", ask: decision.id, confirm: true }));
-  expect(r).toMatchObject({ ok: true, askId: decision.id });
-  expect(answers().at(-1)).toStartWith("## 回答\n\n**確定**: 推奨のまま A");
-  expect(answers().at(-1)).toContain("> 304 は推奨でいい");
-});
+test("a question the work went on from is confirmed or overturned in words, and keeps them, where the passkey login is on too", async () => {
+  using login = passkeyLogin();
+  const d = await daemon(waitsGh({ i304: [[PROCEEDING, "2026-09-25T00:00:00Z"], [PROCEEDING.replace("読み口", "書き口"), "2026-09-26T00:00:00Z"]] }).gh, login);
+  const [first, second] = ["読み口", "書き口"].map((of) => d.asks().then((all) => all.find((a) => a.proceeding && a.question!.startsWith(of))!));
+  const confirmed = await first!;
+  const overturned = await second!;
+  expect(await (await fetch(`${d.base}/api/health`)).json()).toMatchObject({ login: "passkey" });
 
-test("where the passkey login is on, words do not reach a confirmation: the refusal brings its buttons, with what was said chosen", async () => {
-  const d = await daemon(waitsGh({ i304: [[PROCEEDING, "2026-09-25T00:00:00Z"]] }).gh);
-  const asks = await d.asks();
-  const ask = asks.find((a) => a.proceeding)!;
-  const run = async (op: object, sessionPublicKey?: string) => {
-    const said: AgentEvent[] = [];
-    const sc = { db: { getWorkspaceBacklogSource: () => null }, cfg: { sessionPublicKey }, judgeStop: new AbortController(), currentAsks: async () => ({ asks }), submitAnswer: async () => ({ status: 409, body: { error: "届いた" } }), tasks: { record: (_id: string, ev: AgentEvent) => void said.push(ev) } };
-    await runConductOps(sc as unknown as Parameters<typeof runConductOps>[0], "task_1", { found: [{ ok: true as const, op: op as never }], heard: [{ text: "推奨でいい", added: false }], ok: true });
-    return said[0];
-  };
-  const chosen = (c: string) => [{ askId: ask.id, choice: c }];
-  expect(await run({ op: "answer", ask: ask.id, confirm: true }, "key")).toMatchObject({ ok: false, text: expect.stringContaining("ボタン"), shows: chosen("A: 今のまま") });
-  expect(await run({ op: "answer", ask: ask.id, choice: "B" }, "key")).toMatchObject({ ok: false, shows: chosen("B: 書き換える") });
-  // words that overturn without naming a choice choose nothing
-  expect(await run({ op: "answer", ask: ask.id, confirm: false, text: "違う" }, "key")).toMatchObject({ ok: false, shows: [{ askId: ask.id }] });
-  expect(await run({ op: "answer", ask: "proceed:ws_none#1@1", confirm: true }, "key")).not.toHaveProperty("shows");
-  // without that login the words go on to the answer
-  expect(await run({ op: "answer", ask: ask.id, confirm: true })).toMatchObject({ ok: false, text: expect.stringContaining("届いた") });
+  const [r] = await d.say("読み口は推奨でいい", fence({ op: "answer", ask: confirmed.id, confirm: true }));
+  expect(d.runs.find((run) => run.opts.cwd.endsWith("/conductor"))!.opts.preamble).toContain(`問い id: ${confirmed.id}\n`);
+  expect(r).toMatchObject({ ok: true, askId: confirmed.id });
+  expect(answers().at(-1)).toStartWith("## 回答\n\n**確定**: 推奨のまま A");
+  expect(answers().at(-1)).toContain("> 読み口は推奨でいい");
+
+  const [o] = await d.say("書き口は B", fence({ op: "answer", ask: overturned.id, choice: "B" }));
+  expect(o).toMatchObject({ ok: true, askId: overturned.id });
+  expect(answers().at(-1)).toStartWith("## 回答\n\n**覆す**");
+  expect(answers().at(-1)).toContain("> 書き口は B");
+  expect(d.ownerGrants()).toBe(0);
 });
 
 test("show puts questions into the conversation, past the first ten too, and records no answer and no permission", async () => {
@@ -221,9 +230,13 @@ test("show puts questions into the conversation, past the first ten too, and rec
 });
 
 test("words never answer a tool approval, a question with a permission, a change of settings or a batch, and record no permission", async () => {
-  const d = await daemon(rewritten("影響: 移行が要らない", "影響: 移行が要らない — 許可: PR #1 をマージしてよい"));
-  const decision = (await d.asks()).find((a) => a.kind === "decision")!;
+  using login = passkeyLogin();
+  const permitting = waitsGh({ i304: [[PROCEEDING.replace("- B: 書き換える", "- B: 書き換える — 許可: PR #3 をマージしてよい"), "2026-09-25T00:00:00Z"]] }).gh;
+  const d = await daemon(rewritten("影響: 移行が要らない", "影響: 移行が要らない — 許可: PR #1 をマージしてよい", permitting), login);
+  const decision = (await d.asks()).find((a) => a.kind === "decision" && !a.proceeding)!;
   expect(decision.grants.some((g) => g !== null)).toBe(true);
+  const proceeding = (await d.asks()).find((a) => a.proceeding)!;
+  expect(proceeding.grants.some((g) => g !== null)).toBe(true);
   const grant = await d.stopped({ reason: "permission", grant: "PR #2 をマージしてよい" });
   const refusedRunner = await d.stopped({ reason: "permission", evidence: "gh が拒んだ" });
   const approving = d.core.tasks.create({ cwd: home!, title: "承認", prompt: "ASK", runner: "claude" });
@@ -234,7 +247,7 @@ test("words never answer a tool approval, a question with a permission, a change
   const config = `config:${meta.id}:${change.id}`;
   await waitFor(async () => !!(await open(d, config)));
 
-  const ids = [decision.id, grant.ask.id, refusedRunner.ask.id, approval.id, config, "batch:sso", `proceed-all:${meta.id}`];
+  const ids = [decision.id, grant.ask.id, refusedRunner.ask.id, approval.id, config, proceeding.id, "batch:sso", `proceed-all:${meta.id}`];
   const got = await d.say(
     "はい",
     ids.map((ask) => fence(ask === config ? { op: "answer", ask, confirm: true } : { op: "answer", ask, text: "はい" })).join(""),
@@ -242,10 +255,15 @@ test("words never answer a tool approval, a question with a permission, a change
   );
   expect(got.map((r) => [r.ok, r.askId])).toEqual(ids.map((id) => [false, id]));
   for (const r of got) expect(r.text).toContain("画面のボタンで答えてください");
+  // the refusal brings the question's buttons
+  expect(got.filter((r) => r.askId === decision.id || r.askId === proceeding.id).map((r) => r.shows)).toEqual([[{ askId: decision.id }], [{ askId: proceeding.id }]]);
   // by a choice too, and by its short head
   const [choice] = await d.say("A", fence({ op: "answer", ask: decision.id, choice: "A" }));
   expect(choice).toMatchObject({ ok: false });
-  for (const id of ids.slice(0, 5)) expect((await open(d, id))?.state).toBe("open");
+  // the recommended choice of a question the work went on from, which permits nothing itself
+  const [recommended] = await d.say("推奨で", fence({ op: "answer", ask: proceeding.id, confirm: true }));
+  expect(recommended).toMatchObject({ ok: false, text: expect.stringContaining("許可文のある問い") });
+  for (const id of ids.slice(0, 6)) expect((await open(d, id))?.state).toBe("open");
   expect(d.core.db.getTask(approving.id)!.status).toBe("waiting");
   expect(d.core.db.pendingConfigChanges()).toHaveLength(1);
   expect(answers()).toEqual([]);

@@ -7,6 +7,7 @@ import { home } from "../i18n/home.ts";
 import { ago } from "../inProgress.ts";
 import { workspaceTag } from "../taskList.ts";
 import { AskQuestion } from "./Approvals.tsx";
+import { AskBackground, AskWhy } from "./AskContext.tsx";
 import { SaidLines, useSaidLines } from "./GrantHeads.tsx";
 import { IssueLink } from "./BacklogOwner.tsx";
 import { NeedsRow } from "./NeedsList.tsx";
@@ -87,6 +88,7 @@ export function ConductorAsks({ shows, ...cards }: AskCards & { shows: ShownAsk[
             <div className="needs-title" id={`${id}-${q.askId}`}>
               {titleOf(a)}
             </div>
+            <AskBackground text={a.background} />
             <AskQuestion text={askCardParts(a).question ?? a.reason ?? KIND_LABEL[a.kind]} />
             <div className="conduct-pick-options" role="group" aria-labelledby={`${id}-${q.askId}`}>
               {q.options.map((o) => {
@@ -104,7 +106,7 @@ export function ConductorAsks({ shows, ...cards }: AskCards & { shows: ShownAsk[
                 );
               })}
             </div>
-            {a.recommendation?.why && <div className="hint">{t(home.pickWhy, { why: a.recommendation.why })}</div>}
+            <AskWhy why={a.recommendation?.why} />
             <div className="needs-foot">
               <WorkspaceTag ws={workspaceTag(cards.workspaces, a.workspace?.id ?? null)} />
               <span className="m">{ago(a.at, Date.now())}</span>
