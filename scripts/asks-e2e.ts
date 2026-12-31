@@ -44,9 +44,10 @@
  * questions; each row leaves, and its place says the answer was taken and the work waits, with why — at 1280 and 390.
  * last, a decision with a background, on its card and on Home's row at 1280 and 390: the background over the question with
  * 全文, the impacts on the buttons, the recommendation's reason under them, the permission sentence whole, nothing sideways.
- * before that, on a Task's screen: a reply that names `#306` leaves its question open and draws it under the conversation; the
- * button records it, the question goes and one line stays — at 1280; four such questions, one with a permission sentence,
- * at 390 with nothing sideways.
+ * before that, on a Task's screen: a Task's reply that lists `#306`'s choices draws its question under the conversation
+ * before any reply, with no free-text field; a sentence leaves it open, the symbol alone records it, the question goes and one
+ * line stays — at 1280; four such questions, one with a permission sentence, at 390 with nothing sideways, one answered by its
+ * button and one by `#N は A`, the one with the permission sentence not by its symbol.
  */
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -1428,42 +1429,59 @@ stageOf(ci, 304);
     for (const n of [306, 314, 315, 316, 317]) await until(async () => (await listed(n))?.state === "open", `#${n} asks again`, () => listed(n));
 
     const BOX = ".unrecorded-asks";
-    const box = () => evaluateNow(`(() => { const b = document.querySelector('${BOX}'); return b ? { head: b.querySelector('b')?.textContent ?? null, asks: [...b.querySelectorAll('[data-ask]')].map(x => x.dataset.ask.split('#')[1].split('@')[0]), done: [...b.querySelectorAll('.unrecorded-done')].map(x => x.textContent) } : null; })()`) as Promise<{ head: string | null; asks: string[]; done: string[] } | null>;
+    const box = () => evaluateNow(`(() => { const b = document.querySelector('${BOX}'); return b ? { fields: b.querySelectorAll('textarea, input').length, head: b.querySelector('b')?.textContent ?? null, asks: [...b.querySelectorAll('[data-ask]')].map(x => x.dataset.ask.split('#')[1].split('@')[0]), done: [...b.querySelectorAll('.unrecorded-done')].map(x => x.textContent) } : null; })()`) as Promise<{ fields: number; head: string | null; asks: string[]; done: string[] } | null>;
     // the Task's head stays at the top of the scroll area: the box's own head goes under it
     const boxTop = () => evaluateNow(`(() => { document.querySelector('${BOX}').scrollIntoView({ block: "start" }); document.querySelector('.main.task').scrollTop -= 170; })()`);
-    const reply = async (title: string, text: string) => {
+    const send = async (text: string) => {
+      await evaluateNow(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(text)}); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await evaluateNow(`document.querySelector('.composer button.pri').click()`);
+      // the reply has reached the Task once the composer is empty; a record it started is over shortly after
+      await until(() => evaluateNow(`document.querySelector('.composer textarea').value === ''`), `"${text}" is sent`);
+      await Bun.sleep(500);
+    };
+    /** A Task whose last reply lists the choices of these questions, opened. */
+    const asking = async (title: string, numbers: number[]) => {
       const id = await task(title, "claude", "grantask", (x) => x === "done");
       // a real runner echoes the instruction it was started with; this fake does not, and a first row is not a reply
       core.db.appendEvent(id, { t: "message.delta", role: "user", text: "grantask" });
+      core.db.appendEvent(id, { t: "message.delta", role: "assistant", text: `${numbers.map((n) => `#${n}`).join(" ")} の問いです。どちらにしますか。\n\n| 案 | 中身 |\n|---|---|\n| A | 小さく |\n| B | 大きく |` });
       await call("Page.navigate", { url: `${base}/task/${id}` });
       await until(() => evaluateNow(`!!document.querySelector('.composer textarea')`), "the Task screen");
-      assert((await box()) === null, "nothing is drawn before a reply names an Issue");
-      await evaluateNow(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(text)}); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-      await evaluateNow(`document.querySelector('.composer button.pri').click()`);
     };
     const button = (n: number, label: string) => `[...document.querySelectorAll('${BOX} [data-ask^="decision:${meta.id}#${n}@"] button')].find(b => (b.childNodes[0]?.textContent ?? '').trim() === ${JSON.stringify(label)})`;
 
     await call("Emulation.setTouchEmulationEnabled", { enabled: false });
     await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-    await reply("会話で答える Task", "#306 は B です");
-    const drawn = await until(async () => { const x = await box(); return x?.asks.length ? x : null; }, "the question named in the reply is drawn", box);
-    assert(same(drawn.asks, ["306"]) && drawn.head === "次の 1 問には、まだ答えが記録されていません", `after the reply: ${JSON.stringify(drawn)}`);
-    assert((await listed(306))!.state === "open", "the reply alone records nothing");
+    await asking("会話で答える Task", [306]);
+    const drawn = await until(async () => { const x = await box(); return x?.asks.length ? x : null; }, "the question the Task asked is drawn before any reply", box);
+    assert(same(drawn.asks, ["306"]) && drawn.head === "回答待ちの問いが 1 問あります" && drawn.fields === 0, `before any reply: ${JSON.stringify(drawn)}`);
     await boxTop();
     await shot("unrecorded-before-1280.png");
-    await evaluate(`${button(306, "B: 大きく")}.click()`);
-    const pressed = await until(async () => { const x = await box(); return x && !x.asks.length && x.done.length ? x : null; }, "the question goes and a line stays", box);
-    assert(pressed.head === null && same(pressed.done, ["#306「#306 の保存先はどちらにするか」に記録しました: B"]), `after the press: ${JSON.stringify(pressed)}`);
+    await send("#306 は B でよい？ A との違いは");
+    assert((await listed(306))!.state === "open" && same((await box())!.asks, ["306"]), "a sentence records nothing");
+    // the Task has answered that sentence: its last reply asks something else, so a symbol alone is told, not recorded
+    const missed = () => evaluateNow(`document.querySelector('${BOX} .unrecorded-missed')?.textContent ?? null`) as Promise<string | null>;
+    assert((await missed()) === null, "a sentence is not told as an answer");
+    await send("B です");
+    const told = await until(missed, "the reply that recorded nothing is told", box);
+    assert(told.startsWith("「B です」は問いに記録していません") && (await listed(306))!.state === "open", `a symbol after another reply: ${told}`);
+    await boxTop();
+    await shot("unrecorded-missed-1280.png");
+    await asking("会話で答える Task 2", [306]);
+    await until(async () => (await box())?.asks.length === 1, "the question asked again is drawn", box);
+    await send("B です");
+    const typed = await until(async () => { const x = await box(); return x && !x.asks.length && x.done.length ? x : null; }, "the question goes and a line stays", box);
+    assert(typed.head === null && same(typed.done, ["#306「#306 の保存先はどちらにするか」に記録しました: B: 大きく"]), `after the symbol: ${JSON.stringify(typed)}`);
     await until(async () => (await listed(306))?.state !== "open", "#306 is answered", () => listed(306));
-    await until(async () => (await windowOver()) && comments(306).some((c: Json) => c.body === "## 回答\n\nB: 大きく — 影響: 遅い"), "#306's ## 回答 of this press reaches GitHub");
+    await until(async () => (await windowOver()) && comments(306).some((c: Json) => c.body === "## 回答\n\nB: 大きく — 影響: 遅い\n\n利用者の発言（Task の会話）:\n> B です"), "#306's ## 回答 of this reply reaches GitHub");
     await boxTop();
     await shot("unrecorded-after-1280.png");
 
     await call("Emulation.setTouchEmulationEnabled", { enabled: true });
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
-    await reply("スマホで会話に答える Task", "#314 と #315、#316、#317 は A でお願いします");
+    await asking("スマホで会話に答える Task", [314, 315, 316, 317]);
     const four = await until(async () => { const x = await box(); return x?.asks.length === 4 ? x : null; }, "four questions at 390", box);
-    assert(same([...four.asks].sort(), ["314", "315", "316", "317"]) && four.head === "次の 4 問には、まだ答えが記録されていません", `at 390: ${JSON.stringify(four)}`);
+    assert(same([...four.asks].sort(), ["314", "315", "316", "317"]) && four.head === "回答待ちの問いが 4 問あります" && four.fields === 0, `at 390: ${JSON.stringify(four)}`);
     const layout = () => evaluateNow(`(() => { const b = document.querySelector('${BOX}'); const g = b.querySelector('.ask-grant'); return { page: document.documentElement.scrollWidth, over: [...b.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > 390.5).map(e => e.tagName + '.' + e.className).slice(0, 5), short: [...b.querySelectorAll('button')].filter(e => e.getBoundingClientRect().height < 44).length, grant: g ? { text: g.textContent, shown: g.checkVisibility(), clipped: g.scrollWidth > g.clientWidth || g.scrollHeight > g.clientHeight } : null }; })()`) as Promise<Json>;
     const phoneBox = await layout();
     assert(phoneBox.page <= 390 && !phoneBox.over.length && !phoneBox.short, `the box at 390: ${JSON.stringify(phoneBox)}`);
@@ -1474,11 +1492,17 @@ stageOf(ci, 304);
     await shot("unrecorded-grant-390.png");
     await evaluate(`${button(314, "B: 大きく")}.click()`);
     const three = await until(async () => { const x = await box(); return x?.asks.length === 3 && x.done.length === 1 ? x : null; }, "one of four is recorded at 390", box);
-    assert(three.head === "次の 3 問には、まだ答えが記録されていません", `after one of four: ${JSON.stringify(three)}`);
+    assert(three.head === "回答待ちの問いが 3 問あります", `after one of four: ${JSON.stringify(three)}`);
     assert((await layout()).page <= 390, "nothing sideways with the line");
     await evaluateNow(`document.querySelector('${BOX} .unrecorded-done').scrollIntoView({ block: "center" })`);
     await shot("unrecorded-recorded-390.png");
-    report.unrecorded = { pressed: pressed.done, at390: four.asks.length };
+    // three shown: a symbol alone fits none, and the permission sentence's question takes no words
+    for (const text of ["A", "#317 は A"]) await send(text);
+    assert(same([...(await box())!.asks].sort(), ["315", "316", "317"]) && (await listed(317))!.state === "open", `words that fit no question: ${JSON.stringify(await box())}`);
+    await send("#315 は A");
+    const two = await until(async () => { const x = await box(); return x?.asks.length === 2 ? x : null; }, "one is recorded by its number", box);
+    assert(same([...two.asks].sort(), ["316", "317"]), `after #315 は A: ${JSON.stringify(two)}`);
+    report.unrecorded = { typed: typed.done, at390: four.asks.length };
   }
 
   // a question with a background, on its card and on Home's row, at 1280 and 390: what it is about over the question (a

@@ -509,8 +509,9 @@ export const task = msgs({
   placeholderMachine: { ja: "{machine} で動いた Task です（ここでは読むだけ）", en: "A Task that ran on {machine} (read only here)" },
   uplinkSkipped: { ja: "{machine} の記録を取り込めていません: {machine} の DB の版 {theirs} が、このインスタンスの版 {ours} より新しいためです。このインスタンスを更新すると取り込みます", en: "Records from {machine} are not taken in: the database of {machine} (level {theirs}) is newer than this instance's ({ours}). Updating this instance takes them in" },
 
-  // UnrecordedAsks.tsx: Issues' questions a reply in the conversation spoke of
-  unrecordedHead: { ja: "次の {count} 問には、まだ答えが記録されていません", en: "No answer is recorded yet for the questions below ({count})" },
-  unrecordedWhy: { ja: "この会話に書いた答えは Task に届いただけです。ここで押すと記録されます。", en: "What you wrote here only reached the Task. Press a button below to record the answer." },
+  // UnrecordedAsks.tsx: Issues' decisions asked in the conversation and not answered yet
+  unrecordedHead: { ja: "回答待ちの問いが {count} 問あります", en: "Questions waiting for your answer ({count})" },
+  unrecordedWhy: { ja: "ボタンを押すか、会話に選択肢の記号だけ（例: A、#12 は B）を送ると記録されます。文章は Task に届くだけです。", en: "Press a button, or send only the choice's symbol in the conversation (e.g. A, or #12 は B) to record the answer. A sentence only reaches the Task." },
+  unrecordedMissed: { ja: "「{text}」は問いに記録していません。この返信だけでは決められないか、ボタンだけで答える問いです。下のボタンで選んでください。", en: "\"{text}\" was not recorded: it does not settle a question by itself, or the question is answered by its button only. Choose with a button below." },
   unrecordedDone: { ja: "{ref}「{question}」に記録しました: {answer}", en: "Recorded on {ref} \"{question}\": {answer}" },
 });
