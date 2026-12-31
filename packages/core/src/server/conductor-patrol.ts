@@ -4,6 +4,7 @@
  * Task is started or told, no question answered, nothing permitted.
  */
 import type { PatrolState } from "@switchboard/protocol";
+import { quietAsk } from "../asks-holds.ts";
 import { isRetry, patrolDue, patrolNext, morningOf, parsePatrol, patrolPrompt, type PatrolChange } from "../conductor-patrol.ts";
 import { rulesOf } from "../conductor-rules.ts";
 import { patrolsOf } from "../conductor-context.ts";
@@ -57,13 +58,19 @@ export async function patrol(sc: Context, now: number): Promise<void> {
   if (!due) return;
   const morning = due === "morning";
   const retry = isRetry(last, morning, now);
-  raiseQuiet(sc, now, settings.quietMs);
+  raiseQuiet(sc, now, settings.quietMs, got.asks);
   // from the last that did not fail, so a failure loses nothing; the morning sums up since the morning before
   const since = morning ? Math.max(sc.db.lastMorning({ ok: true })?.at ?? 0, now - DAY_MS) : (sc.db.lastPatrol({ ok: true })?.at ?? 0);
   // the morning is given what a rule keeps for it
   const shown = new Set(shownNudges(sc.db, morning).map((n) => n.id));
   const hidden = hiddenNow(sc.db, morning);
-  const moved = sc.db.nudgesSince(since + 1).filter((n) => n.raises > 0 && n.goneAt === null && (n.doneAt !== null ? !hidden(n) : shown.has(n.id)));
+  // a morning reaches back over the patrols of the day: what one of them was given of a quiet question is not given again,
+  // unless a rule kept it from them
+  const told = morning ? (sc.db.lastPatrol({ ok: true })?.at ?? 0) : 0;
+  const quiet = new Set(got.asks.filter(quietAsk).map((a) => a.id));
+  const hiddenThen = hiddenNow(sc.db);
+  const again = (n: NudgeRow) => n.raisedAt <= told && n.askId !== null && quiet.has(n.askId) && !hiddenThen(n);
+  const moved = sc.db.nudgesSince(since + 1).filter((n) => n.raises > 0 && n.goneAt === null && (n.doneAt !== null ? !hidden(n) : shown.has(n.id)) && !again(n));
   if (!morning && !moved.length) return void sc.db.addPatrol({ ...empty, at: now, morning, retry });
   const choice = sc.choiceOf("conductor");
   const start = sc.autoRunner(choice.runner);

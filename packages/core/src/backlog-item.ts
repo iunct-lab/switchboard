@@ -186,6 +186,15 @@ function bodyFactsOf(body: string): { confirms: readonly number[]; postMerge: re
 }
 
 /**
+ * A confirmation line up to and including its `（利用者確認:`: what it asks, without how to check it. A mark inside inline
+ * code does not count. null = no mark, or nothing before it.
+ */
+export function confirmHeadOf(text: string): string | null {
+  const at = text.replace(CODE_SPAN, (code) => " ".repeat(code.length)).indexOf(CONFIRM_MARK);
+  return at > 0 && text.slice(0, at).trim() ? text.slice(0, at + CONFIRM_MARK.length) : null;
+}
+
+/**
  * The time a confirmation line says to wait for: `（利用者確認: 期日 <ISO 8601 with a zone> 以降 — …）`, right after the
  * parenthesis as `confirmDecisionsOf`'s form is. Inline code does not count. null = no such time, or one `afterTime` cannot read
  * (no zone, not a time): the line is asked for as before.
@@ -300,6 +309,7 @@ export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWo
     unconfirmed: [],
     unconfirmedRecorded: [],
     confirmations,
+    userChecks: pbi ? confirmationsOf(raw.body).map((c) => confirmDecisionsOf(c.text)) : [],
     closable: progress.closable,
     autoHeld: null,
     lastWorkAt: null,

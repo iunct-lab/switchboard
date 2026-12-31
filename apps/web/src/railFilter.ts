@@ -1,4 +1,5 @@
 import { taskLane, type TaskStopMark, type TaskSummary, type WaitPeers } from "@switchboard/protocol";
+import { applyFacets, facetActive, facetChips, loadFacets, saveFacets, toggleFacet, type Facet, type FacetChip, type FacetSelection } from "./facetFilter.ts";
 import { t } from "./i18n.ts";
 import { common } from "./i18n/common.ts";
 import { home } from "./i18n/home.ts";
@@ -21,22 +22,13 @@ function startedAuto(x: TaskSummary, ctx: RailCtx): boolean {
   return (primary ?? x).auto;
 }
 
-/**
- * One facet of the rail's filter. Its `options` are the chips its panel draws; `match` says whether a Task holds one of them.
- * Values of one facet are OR (a Task in either); facets are AND. `whenEmpty` decides a Task while the facet has no value
- * picked (the archive leaves archived Tasks out). `fetchesArchived`: the first pick loads the archived Tasks from the daemon.
- */
-export interface RailFacet {
-  key: string;
-  label: string;
-  options: Array<{ value: string; label: string }>;
-  match: (t: TaskSummary, value: string, ctx: RailCtx) => boolean;
-  whenEmpty?: (t: TaskSummary, ctx: RailCtx) => boolean;
+/** One facet of the rail's filter (`Facet`). `fetchesArchived`: the first pick loads the archived Tasks from the daemon. */
+export interface RailFacet extends Facet<TaskSummary, RailCtx> {
   fetchesArchived?: boolean;
 }
 
 /** The picked values of each facet, by its key. A facet with none picked is absent. */
-export type RailFilter = Record<string, string[]>;
+export type RailFilter = FacetSelection;
 
 /** The rail's facets, in the order their panel draws them. Adding a facet is adding a row here. */
 export const RAIL_FACETS: RailFacet[] = [
@@ -74,57 +66,34 @@ export const RAIL_FILTER_KEY = "switchboard.rail.filter";
 
 /** Whether any value is picked. */
 export function railFilterActive(filter: RailFilter): boolean {
-  return Object.values(filter).some((v) => v.length > 0);
+  return facetActive(filter);
 }
 
 /**
- * The Tasks the rail lists: each facet must hold (its picked values, one of them; or `whenEmpty` with none picked), and the
- * title or cwd holds `q` (case-insensitive, trimmed).
+ * The Tasks the rail lists: each facet must hold (`applyFacets`), and the title or cwd holds `q` (case-insensitive,
+ * trimmed).
  */
 export function applyRailFilter(tasks: TaskSummary[], filter: RailFilter, q: string, ctx: RailCtx, facets: RailFacet[] = RAIL_FACETS): TaskSummary[] {
   const needle = q.trim().toLowerCase();
-  return tasks.filter(
-    (x) =>
-      facets.every((f) => {
-        const picked = filter[f.key] ?? [];
-        if (picked.length === 0) return f.whenEmpty ? f.whenEmpty(x, ctx) : true;
-        return picked.some((v) => f.match(x, v, ctx));
-      }) && (!needle || x.title.toLowerCase().includes(needle) || x.cwd.toLowerCase().includes(needle)),
-  );
+  return applyFacets(tasks, filter, ctx, facets).filter((x) => !needle || x.title.toLowerCase().includes(needle) || x.cwd.toLowerCase().includes(needle));
 }
 
 /** A condition shown as a chip under the 絞り込み button. */
-export interface RailChip {
-  facet: string;
-  value: string;
-  label: string;
-}
+export type RailChip = FacetChip;
 
 /** The chips of the picked values, in the table's order. */
 export function railFilterChips(filter: RailFilter, facets: RailFacet[] = RAIL_FACETS): RailChip[] {
-  return facets.flatMap((f) =>
-    (filter[f.key] ?? []).flatMap((v) => {
-      const o = f.options.find((x) => x.value === v);
-      return o ? [{ facet: f.key, value: v, label: o.label }] : [];
-    }),
-  );
-}
-
-function setValues(filter: RailFilter, facet: string, values: string[]): RailFilter {
-  const next = { ...filter, [facet]: values };
-  if (values.length === 0) delete next[facet];
-  return next;
+  return facetChips(filter, facets);
 }
 
 /** The filter with the value picked or, if it is picked, unpicked (a chip of the panel). */
 export function toggleRailValue(filter: RailFilter, facet: string, value: string): RailFilter {
-  const cur = filter[facet] ?? [];
-  return setValues(filter, facet, cur.includes(value) ? cur.filter((v) => v !== value) : [...cur, value]);
+  return toggleFacet(filter, facet, value);
 }
 
 /** The filter without one chip (×). */
 export function removeRailChip(filter: RailFilter, chip: RailChip): RailFilter {
-  return setValues(filter, chip.facet, (filter[chip.facet] ?? []).filter((v) => v !== chip.value));
+  return filter[chip.facet]?.includes(chip.value) ? toggleFacet(filter, chip.facet, chip.value) : filter;
 }
 
 /** No condition (解除). */
@@ -132,28 +101,12 @@ export function clearRailFilter(): RailFilter {
   return {};
 }
 
-/**
- * The kept filter. A value or facet that is not in the table any more is dropped, so an old or edited value never
- * filters on nothing; no store (no localStorage) or nothing kept is no condition.
- */
+/** The kept filter (`loadFacets`). */
 export function loadRailFilter(store: Pick<Storage, "getItem"> | undefined, facets: RailFacet[] = RAIL_FACETS): RailFilter {
-  try {
-    const v = JSON.parse(store?.getItem(RAIL_FILTER_KEY) ?? "null") as unknown;
-    if (v === null || typeof v !== "object" || Array.isArray(v)) return {};
-    const kept: RailFilter = {};
-    for (const f of facets) {
-      const picked = (v as Record<string, unknown>)[f.key];
-      const values = Array.isArray(picked) ? picked.filter((x): x is string => typeof x === "string" && f.options.some((o) => o.value === x)) : [];
-      if (values.length > 0) kept[f.key] = values;
-    }
-    return kept;
-  } catch {
-    return {};
-  }
+  return loadFacets(store, RAIL_FILTER_KEY, facets);
 }
 
-/** Keeps `filter`; no condition is kept as nothing, so the next load starts with none too. */
+/** Keeps `filter` (`saveFacets`). */
 export function saveRailFilter(store: Pick<Storage, "setItem" | "removeItem">, filter: RailFilter): void {
-  if (railFilterActive(filter)) store.setItem(RAIL_FILTER_KEY, JSON.stringify(filter));
-  else store.removeItem(RAIL_FILTER_KEY);
+  saveFacets(store, RAIL_FILTER_KEY, filter);
 }

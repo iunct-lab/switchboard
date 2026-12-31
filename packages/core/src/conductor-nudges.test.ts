@@ -108,12 +108,32 @@ test("raiseQuiet raises again what nothing moved on for the time; an ended one, 
   db.addNudge(row("moved", { kind: "failed", taskId: "moved", mark: "1", readAt: 200 }));
   db.addNudge(row("done", { kind: "done", readAt: 200 }));
   db.addNudge(row("closed", { doneAt: 200 }));
-  expect(raiseQuiet(sc, 1_000, 500).sort()).toEqual(["queue", "still"]);
+  expect(raiseQuiet(sc, 1_000, 500, []).sort()).toEqual(["queue", "still"]);
   const by = Object.fromEntries(db.nudgesSince(0).map((n) => [n.id, [n.raises, n.readAt]]));
   expect(by).toEqual({ still: [2, null], queue: [2, null], moved: [1, 200], done: [1, 200], closed: [1, null] });
   expect(sent).toEqual([{ type: "nudges.updated", unread: 2 }]);
   // quiet since it moved for long enough now
-  expect(raiseQuiet(sc, 1_400, 500)).toEqual(["moved"]);
+  expect(raiseQuiet(sc, 1_400, 500, [])).toEqual(["moved"]);
+});
+
+test("raiseQuiet leaves a hands one that holds nothing and one with no question; the rest, and what names no question listed, are raised", () => {
+  const { db, sc } = store();
+  const hold = [{ number: 12, title: "t", url: "u" }];
+  const asks = [
+    ask("hands", { tier: "hands", holds: [] }),
+    ask("none", { tier: "none", holds: [] }),
+    ask("none-holding", { tier: "none", holds: hold }),
+    ask("holding", { tier: "hands", holds: hold }),
+    ask("now", { tier: "now", holds: [] }),
+    ask("approval", { kind: "approval", tier: "now", holds: [] }),
+    ask("permission", { reason: "permission: 実行してよいか", tier: "now", holds: [] }),
+    ask("untiered", { tier: null, holds: [] }),
+  ];
+  for (const a of asks) db.addNudge(row(a.id, { askId: a.id, readAt: 200 }));
+  db.addNudge(row("gone", { askId: "not-listed", readAt: 200 }));
+  db.addNudge(row("end", { kind: "failed", readAt: 200 }));
+  for (const now of [1_000, 2_000]) expect(raiseQuiet(sc, now, 500, asks).sort()).toEqual(["approval", "end", "gone", "holding", "now", "permission", "untiered"]);
+  expect(db.nudgesSince(0).filter((n) => n.raises === 1).map((n) => n.id).sort()).toEqual(["hands", "none", "none-holding"]);
 });
 
 test("unread counts the ends that ran by themselves as one, and not an end already told in the conductor's conversation", () => {
@@ -240,7 +260,7 @@ test("a question held back while another of its Task is told is told, unread and
   expect(await look(turn)).toEqual([turn.id]);
   expect(shownNudges(db)[0]).toMatchObject({ readAt: null, raises: 1 });
   expect(shownNudges(db)[0]!.raisedAt).toBeGreaterThan(held.raisedAt);
-  expect(raiseQuiet({ db, broadcast: () => 0 }, 1_000_000, 1)).toEqual([`turn:${turn.id}`]);
+  expect(raiseQuiet({ db, broadcast: () => 0 }, 1_000_000, 1, [])).toEqual([`turn:${turn.id}`]);
 });
 
 test("a question of the first look, and one the person closed long ago, stay untold over a moment's absence; its time moving while it is there changes nothing", async () => {
@@ -270,7 +290,7 @@ test("of two questions alike on a Task the one raised again stays the one told; 
   const at = (x: Ask) => db.nudgesSince(0).find((n) => n.askId === x.id)!.raisedAt;
   await look(a);
   expect(await look(a, b, c)).toEqual([a.id]);
-  raiseQuiet({ db, broadcast: () => 0 }, at(b) + 1, 0);
+  raiseQuiet({ db, broadcast: () => 0 }, at(b) + 1, 0, []);
   expect(shownNudges(db).map((n) => [n.askId, n.raises])).toEqual([[a.id, 2]]);
   expect(await look(a, b, c)).toEqual([a.id]);
   const last = at(b);

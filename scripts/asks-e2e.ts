@@ -14,8 +14,11 @@
  * decision with the basis on record, shown again with what differs, refused where the runner or a rule always asks, edited
  * and revoked from the settings and taking effect at once — at 1280, and the form and the list at 390.
  * the person's three headings (今すぐ答えられる, 手を動かす, 問いが見つからない), in that order with their counts, lines and
- * marks, the tool approvals first; the marks on Home's lines; the 今すぐ答えられる toggle — only that heading, with the second
- * Workspace too, and back; an empty heading is not drawn — at 1280 and 390; the toggle a 44px target at 390.
+ * marks, the tool approvals first; the marks on Home's lines; an empty heading is not drawn — at 1280 and 390.
+ * the filter (the rail's parts): 手を動かす picked leaves that row and the tool approvals, with the second Workspace too, the
+ * heading's count unchanged; the chip and the rows are there after the page is loaded again, the search text is not; 解除
+ * brings all back — at 1280; at 390 the panel's targets are 44px with nothing sideways, a row answered while narrowed stays,
+ * and a search that matches nothing says so.
  * `#306`'s decision, which the Ready `#309` names as its prerequisite, says この PBI が済むのを待っている 1 件 on its row
  * (answering a decision does not close `#306`, so it is not 答えると … 進められる, and it is not ranked first for it).
  * a decision and an operational check that name a Task's two screen mockups — a button each on their cards, the
@@ -537,8 +540,12 @@ try {
   type Tier = { tier: string; head: string; note: string; count: number; lines: number; marks: string[]; approvalsFirst: boolean };
   const tiers = () => evaluate(`[...document.querySelectorAll('.ask-group-person .ask-tier')].map(t => { const lines = [...t.querySelectorAll('.card.ask, .ask-row')]; return { tier: t.dataset.tier, head: t.querySelector('.ask-tier-head').textContent, note: t.querySelector('.ask-tier-note').textContent, count: Number(t.querySelector('.ask-tier-head .hint').textContent), lines: lines.length, marks: lines.map(l => l.querySelector(':scope > .ask-tags .tier-mark, :scope > .ask-row-head .tier-mark')?.textContent ?? ''), approvalsFirst: lines.every((l, i) => !l.dataset.ask?.startsWith('approval:') || lines.slice(0, i).every(x => x.dataset.ask?.startsWith('approval:'))) }; })`) as Promise<Tier[]>;
   const reload = () => evaluate(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === '再読込').click()`);
-  const nowButton = `document.querySelector('.ask-now-row button')`;
-  const buttonLabel = () => evaluate(`${nowButton}.textContent.trim()`) as Promise<string>;
+  // the filter: a chip of the panel (opened first), a picked condition's chip, the search box and 解除
+  const pick = (label: string) => evaluate(`(() => { const d = document.querySelector('.asks-filter'); d.open = true; [...d.querySelectorAll('.asks-filter-body button')].find(b => b.textContent === ${JSON.stringify(label)}).click(); })()`);
+  const chips = () => evaluate(`[...document.querySelectorAll('.asks-chips .chip')].map(c => c.textContent)`) as Promise<string[]>;
+  const search = (text: string) => evaluate(`(() => { const e = document.querySelector('.asks-search'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, ${JSON.stringify(text)}); e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  const clear = () => evaluate(`[...document.querySelectorAll('.asks-chips button')].find(b => b.textContent === '解除').click()`);
+  const kept = () => evaluate(`localStorage.getItem('switchboard.asks.filter')`) as Promise<string | null>;
   const checkTiers = async (width: number) => {
     const got = await until(async () => { const t = await tiers(); return t.length === 3 ? t : null; }, `the three headings at ${width}`, tiers);
     assert(same(got.map((t) => [t.tier, t.head, t.count, t.lines]), [["now", "今すぐ答えられる 5", 5, 5], ["hands", "手を動かす 1", 1, 1], ["none", "問いが見つからない 1", 1, 1]]), `headings at ${width}: ${JSON.stringify(got)}`);
@@ -547,7 +554,6 @@ try {
     assert(got[0]!.approvalsFirst && (await evaluate(`[...document.querySelectorAll('.ask-tier-now .card.ask')].filter(c => c.dataset.ask.startsWith('approval:') && c.checkVisibility()).length`)) === 2, `both tool approvals are first under 今すぐ答えられる and open at ${width}`);
     // the screen's count is the rows', as before: nothing is dropped by being split
     assert((await headCount()) === "7" && got.reduce((n, t) => n + t.count, 0) === 7, `the counts at ${width}: ${await headCount()}`);
-    assert((await buttonLabel()) === "今すぐ答えられる 5", `the toggle at ${width}: ${await buttonLabel()}`);
     assert((await evaluate("document.documentElement.scrollWidth") as number) <= width, `the headings scroll sideways at ${width}px`);
     return got;
   };
@@ -579,20 +585,32 @@ try {
   await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await open();
   await checkTiers(1280);
-  // the toggle leaves that heading only, in the same order, also with a Workspace in scope (which has no other heading)
+  // 手を動かす leaves `#308`'s row and, whatever is picked, the daemon's two tool approvals; the heading's count stays
   const order = await personIds();
-  await evaluate(`${nowButton}.click()`);
-  const narrowedTiers = await until(async () => { const t = await tiers(); return t.length === 1 ? t : null; }, "only 今すぐ答えられる");
-  const nowIds = await personIds();
-  assert(narrowedTiers[0]!.tier === "now" && nowIds.length === 5 && same(nowIds, order.slice(0, 5)), `narrowed to 今すぐ答えられる: ${JSON.stringify(nowIds)} of ${JSON.stringify(order)}`);
-  await shot("asks-now-1280.png");
+  const approvals = order.filter((id) => id.startsWith("approval:"));
+  await pick("手を動かす");
+  const hands = await until(async () => { const ids = await personIds(); return ids.length === 3 ? ids : null; }, "手を動かす and the approvals", personIds);
+  assert(same(hands, [...approvals, `${meta.id}:pbi:308`]) && same(await chips(), ["手を動かす ×"]) && (await headCount()) === "7", `手を動かす: ${JSON.stringify(hands)}, chips ${JSON.stringify(await chips())}, count ${await headCount()}`);
+  assert(await evaluate(`!document.querySelector('.ask-group-waiting, .ask-group-auto')`), "a group with nothing that matches is not drawn");
+  await evaluate(`document.querySelector('.asks-filter').open = true`);
+  await shot("asks-filter-1280.png");
   await setScope(second.id);
-  const both = await until(async () => { const s = await personIds(); return s.length === 1 ? s : null; }, "今すぐ and the second Workspace");
-  assert(both[0]!.startsWith(`approval:${s2}:`) && (await buttonLabel()) === "今すぐ答えられる 1" && (await tiers()).length === 1, `今すぐ + second: ${JSON.stringify(both)}`);
-  await evaluate(`${nowButton}.click()`);
-  assert(same((await tiers()).map((t) => t.tier), ["now"]), "the second Workspace has no heading with nothing under it");
+  const both = await until(async () => { const s = await personIds(); return s.length === 1 ? s : null; }, "手を動かす and the second Workspace");
+  assert(both[0]!.startsWith(`approval:${s2}:`), `手を動かす + second: ${JSON.stringify(both)}`);
   await setScope("");
-  await until(async () => same(await personIds(), order), "every card of the person's is back in its order");
+  // a search narrows on top and is not kept; the picked condition is
+  await search("どこにもない");
+  await until(async () => same(await personIds(), approvals), "a search that matches no row leaves the approvals", personIds);
+  await open();
+  await until(async () => same(await personIds(), hands), "the condition is there after a load", personIds);
+  assert(same(await chips(), ["手を動かす ×"]) && (await evaluate(`document.querySelector('.asks-search').value`)) === "" && same(JSON.parse((await kept())!), { tier: ["hands"] }), `kept: ${await kept()}, chips ${JSON.stringify(await chips())}`);
+  await clear();
+  await until(async () => same(await personIds(), order), "解除 brings every card back in its order", personIds);
+  assert((await kept()) === null && (await chips()).length === 0, `after 解除: ${await kept()}`);
+  await search("#306");
+  await until(async () => same(await personIds(), [...approvals, `${meta.id}:pbi:306`]), "the search by number", personIds);
+  await search("");
+  await until(async () => same(await personIds(), order), "the empty search", personIds);
   // the quiet Task is looked at here: settled, its heading goes with its last line, and the scenes below are as before
   await post(`/api/tasks/${quiet}/outcome`, { reviewed: true });
   await reload();
@@ -679,11 +697,23 @@ try {
   const wide = width > 390 ? await evaluate(`[...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > 391).slice(0, 6).map(e => e.tagName + '.' + e.className)`) : [];
   assert(width <= 390, `scrolls sideways at 390px (${width}): ${JSON.stringify(wide)}`);
   assert(!(await evaluate(`!!document.querySelector('.ask-workspaces')`)), "no Workspace buttons at 390");
-  assert(await evaluate(`!!document.querySelector('.ask-now-row button')`), "the 今すぐ答えられる toggle at 390");
-  // the toggle comes first in the sideways row: however many Workspaces there are, it is on the first screen
-  assert(await evaluate(`(() => { const f = document.querySelector('.ask-filters'); const r = document.querySelector('.ask-now-row button').getBoundingClientRect(); return f.firstElementChild.matches('.ask-now-row') && r.left >= 0 && r.right <= window.innerWidth; })()`), "the 今すぐ答えられる toggle is first in the row, not scrolled off at 390");
-  const small = await evaluate(`[...document.querySelectorAll('.ask-row-head, .ask .approval-actions button, .ask-now-row button')].filter(b => b.getBoundingClientRect().height < 44).length`);
-  assert(small === 0, `${small} button(s) shorter than 44px`);
+  await evaluate(`document.querySelector('.asks-filter').open = true`);
+  await pick("手を動かす");
+  await pick("待っている PBI がある");
+  const short = await evaluate(`[...document.querySelectorAll('.ask-row-head, .ask .approval-actions button, .ask-filters input, .ask-filters summary, .ask-filters button')].filter(b => b.getBoundingClientRect().height < 44).map(b => b.className + ' ' + b.textContent)`) as string[];
+  assert(short.length === 0, `shorter than 44px: ${JSON.stringify(short)}`);
+  assert((await evaluate("document.documentElement.scrollWidth") as number) <= 390, "the open filter panel scrolls sideways at 390px");
+  await shot("asks-filter-390.png");
+  await evaluate(`document.querySelector('.asks-filter').open = false`);
+  await shot("asks-filter-chips-390.png");
+  await clear();
+  // nothing matches: one line says so (this Workspace has no open approval left to keep on screen)
+  await setScope(meta.id);
+  await search("どこにもない");
+  await until(() => evaluate(`!!document.querySelector('.ask-filter-none') && !document.querySelector('.ask-group-person')`), "no match says so");
+  await shot("asks-filter-none-390.png");
+  await search("");
+  await setScope("");
   await shot("asks-390.png");
   // a row opens in place at 390 too, its links 44px targets and nothing sideways; then a resolved stop's Task
   await openRow(`decision:${meta.id}#303@`);
@@ -792,12 +822,21 @@ stageOf(ci, 304);
   await cardOf(`approval:${a2}:`);
   await press(`approval:${a2}:`, "承認して続行");
   await until(async () => (await badge(`approval:${a2}:`))?.startsWith("実行中"), "the approval at 390 says 実行中");
+  // answered while narrowed to 今すぐ答えられる: nothing of its row is open any more, and the row stays with the result
+  await pick("今すぐ答えられる");
+  await openRow(d303);
+  const openBefore = Number(await evaluate(`document.querySelector('.approvals .row.head h5 .hint').textContent`));
   await evaluate(`(() => { const c = ${card(d303)}; const t = c.querySelector('textarea'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, 'A で進めて'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await press(d303, "回答を送る");
   await until(() => evaluate(`${card(d303)}?.querySelector('.ask-state')?.textContent === '回答済み'`), "#303 answered at 390");
+  // the heading's count drops once the list read again has it answered: the row is still there then
+  await until(async () => Number(await evaluate(`document.querySelector('.approvals .row.head h5 .hint').textContent`)) < openBefore, "the list is read again");
+  assert(await evaluate(`${card(d303)}?.querySelector('.ask-state')?.textContent === '回答済み'`), "the row answered while narrowed is gone once the list is read again");
+  assert(same(await chips(), ["今すぐ答えられる ×"]), `still narrowed: ${JSON.stringify(await chips())}`);
   const width390 = await evaluate("document.documentElement.scrollWidth") as number;
   assert(width390 <= 390, `scrolls sideways at 390px after answering (${width390})`);
   await shot("asks-answer-390.png");
+  await clear();
   report.answered390 = { scrollWidth: width390 };
   // their cards are checked: ended here, so the Tasks of the scenes below (and the stage Tasks their answers start) have the run slots
   await Promise.all([a2, m12].map((id) => post(`/api/tasks/${id}/abort`, {})));

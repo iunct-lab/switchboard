@@ -2,7 +2,8 @@
  * Records what moved since the last look as nudges, from the app's own records. No turn is started and nothing of a Task,
  * a question or a permission is changed.
  */
-import { NotifyWhen, type NotifyRule, type NudgeKind, type NudgeList } from "@switchboard/protocol";
+import { NotifyWhen, type Ask, type NotifyRule, type NudgeKind, type NudgeList } from "@switchboard/protocol";
+import { quietAsk } from "../asks-holds.ts";
 import { endKind, movedOf, nudgesDue, shownOf } from "../conductor-nudges.ts";
 import { failedEnd } from "../conductor-watch.ts";
 import { hiddenBy, RULES_KEY, rulesOf } from "../conductor-rules.ts";
@@ -139,12 +140,14 @@ function record(db: Db, { at, asks }: NonNullable<ServerContext["lastAsks"]>, la
 
 /**
  * Raises again the open nudges, but those of an ended Task, that nothing has moved on for `quietMs` since they were last
- * raised. A Task whose status changed since counts as quiet from that change. Returns their ids.
+ * raised. A Task whose status changed since counts as quiet from that change. One of a question of `asks` nothing is urged
+ * about (`quietAsk`) is not raised. Returns their ids.
  */
-export function raiseQuiet(sc: Pick<ServerContext, "db" | "broadcast">, now: number, quietMs: number): string[] {
+export function raiseQuiet(sc: Pick<ServerContext, "db" | "broadcast">, now: number, quietMs: number, asks: Ask[]): string[] {
+  const quiet = new Set(asks.filter(quietAsk).map((a) => a.id));
   const raised: string[] = [];
   for (const n of shownNudges(sc.db)) {
-    if (n.kind === "done") continue;
+    if (n.kind === "done" || (n.askId !== null && quiet.has(n.askId))) continue;
     const task = n.taskId === null ? null : sc.db.getTask(n.taskId);
     const mark = task ? String(task.statusAt) : "";
     const quietSince = task && mark !== n.mark ? Math.max(n.raisedAt, task.statusAt) : n.raisedAt;

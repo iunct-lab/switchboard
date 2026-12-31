@@ -10,6 +10,7 @@ import { isConfigAsk } from "./server/workspace-config.ts";
 /** How many of the questions are written out, and how many lines of each other list. */
 const TOP = 10;
 const CHOICES = 8;
+const HOLDS = 8;
 const WORKSPACES = 30;
 const RUNNING = 20;
 const RESULTS = 5;
@@ -63,8 +64,8 @@ export const tierCounts = (asks: Ask[]): string =>
   asks.length ? `（${Object.entries(TIER_WORDS).map(([tier, word]) => `${word} ${asks.filter((a) => (a.tier ?? "now") === tier).length}`).join("・")}）` : "";
 
 /**
- * The lines of a question: what it is about, the question, the choices with their effects and the recommendation with why;
- * a line with nothing written is left out. `n` cuts the question, `short` the rest.
+ * The lines of a question: what it is about, the question, the choices with their effects, the recommendation with why and
+ * the PBIs it holds; a line with nothing written is left out. `n` cuts the question, `short` the rest.
  */
 export const askLines = (a: Ask, n: number, short: number): string[] =>
   [
@@ -72,6 +73,7 @@ export const askLines = (a: Ask, n: number, short: number): string[] =>
     `問い: ${clip(a.question ?? a.reason ?? "", n)}`,
     a.choices.length ? `選択肢: ${a.choices.slice(0, CHOICES).map((c) => clipChoice(c, short)).join(" / ")}` : null,
     a.recommendation ? `推奨: ${clip(a.recommendation.choice, short)} — ${clip(a.recommendation.why, short)}` : null,
+    a.holds.length ? `止めている PBI: ${a.holds.slice(0, HOLDS).map((p) => `#${p.number} ${clip(p.title, short)}`).join("、")}${a.holds.length > HOLDS ? ` ほか ${a.holds.length - HOLDS} 件` : ""}` : null,
   ].filter((l) => l !== null);
 
 /** What another Task wrote stays on its own line: a line break in it would let it write lines of the state, or the person's message. */

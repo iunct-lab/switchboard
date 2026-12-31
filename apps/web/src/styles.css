@@ -810,19 +810,19 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 }
 .rail-approvals { margin-bottom: 8px; }
 /* the search box and the 絞り込み button on one line; the open panel takes a line of its own under them */
-.rail-bar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
-.rail-search { flex: 1 1 0; min-width: 0; font: inherit; padding: 4px 8px; }
-.rail-filter { flex: none; }
-.rail-filter[open] { flex-basis: 100%; }
-.rail-filter > summary { list-style: none; cursor: pointer; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink2); font-size: 12px; white-space: nowrap; }
-.rail-filter-body { display: grid; gap: 6px; margin-top: 4px; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
-.rail-facet { display: grid; gap: 4px; }
-.rail-facet-label { font-size: 11px; color: var(--ink3); }
-.rail .chips { display: flex; flex-wrap: wrap; gap: 4px; }
-.rail .chip { padding: 2px 8px; font-size: 12px; }
-.rail .chip.on { background: var(--sel); border-color: var(--acc); }
-.rail-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; font-size: 11px; color: var(--ink3); }
-.rail-chips .chip { padding: 2px 8px; font-size: 12px; }
+/* the search, 絞り込み and its chips (FacetFilter): the rail's and 判断待ち's */
+.facet-bar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
+.facet-search { flex: 1 1 0; min-width: 0; font: inherit; padding: 4px 8px; }
+.facet-filter { flex: none; }
+.facet-filter[open] { flex-basis: 100%; }
+.facet-filter > summary { list-style: none; cursor: pointer; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink2); font-size: 12px; white-space: nowrap; }
+.facet-body { display: grid; gap: 6px; margin-top: 4px; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
+.facet-group { display: grid; gap: 4px; }
+.facet-label { font-size: 11px; color: var(--ink3); }
+.facet-body .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+:is(.facet-body, .facet-chips) .chip { padding: 2px 8px; font-size: 12px; }
+:is(.facet-body, .facet-chips) .chip.on { background: var(--sel); border-color: var(--acc); }
+.facet-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; font-size: 11px; color: var(--ink3); }
 .badge { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--amber); color: #fff; font: 600 11px/18px var(--mono); text-align: center; }
 .approval .t { font-weight: 600; text-align: left; padding: 0; }
 .approval-detail { margin: 8px 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
@@ -834,12 +834,10 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 .ask-fold { margin-top: 8px; }
 .ask-fold-head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 4px; cursor: pointer; font-weight: 600; }
 .ask-fold[open] > .ask-fold-head { margin-bottom: 4px; }
-/* under the screen's heading the 「今すぐ答えられる」 toggle, and in each group a heading per Workspace */
-.ask-filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
-.ask-filters:not(:empty) { margin-top: 8px; }
-.ask-filters > * { display: contents; }
-.ask-filters button { flex: none; }
-.ask-now-row button { min-height: 44px; white-space: nowrap; }
+/* under the screen's heading the filter (FacetFilter), and in each group a heading per Workspace */
+.ask-filters { margin-top: 8px; }
+.ask-filters :is(.facet-search, .facet-filter > summary, .facet-body button, .facet-chips button) { min-height: 44px; }
+.ask-filters .facet-filter > summary { display: flex; align-items: center; }
 .ask-batch-tasks { list-style: none; margin: 8px 0; padding: 0; }
 .ask-workspace-head { margin: 8px 0 4px; font-size: 13px; overflow-wrap: anywhere; }
 .ask-confirm-all { min-height: 44px; margin: 0 0 8px; }
@@ -914,7 +912,7 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
   .rail { flex: none; flex-direction: row; border-right: 0; border-top: 1px solid var(--line); padding: 6px 8px; }
   .rail .rail-list { display: none; }
   .rail .rail-feedback { flex: none; margin: 0; border-top: 0; min-height: 44px; } /* 「＋ 指示」 is the third of the lower band's buttons */
-  .rail :is(.rail-filter > summary, .rail-filter-body button, .rail-chips button) { min-height: 44px; }
+  .rail :is(.facet-filter > summary, .facet-body button, .facet-chips button) { min-height: 44px; }
   .term-keys { display: flex; gap: 4px; overflow-x: auto; flex: none; }
   .term-keys button { flex: none; min-width: 40px; min-height: 40px; }
   .terminal-host { min-height: 160px; }
