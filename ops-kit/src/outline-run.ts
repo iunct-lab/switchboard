@@ -280,6 +280,7 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
       changes,
       added,
       timers: details.timers,
+      screens: details.screens,
       summary,
       architectureHtml: diagram && existsSync(diagram) ? readFileSync(diagram, "utf8") : undefined,
     });

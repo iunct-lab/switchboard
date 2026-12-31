@@ -59,4 +59,4 @@ Codex の `five_hour` が 0.9 以上、または `codex exec` が使用上限で
 
 - マージ判定・再チェックの専用コマンドは無い。`review-triage-and-merge` の 5 のチェックリストを自分で確かめる
 - CI はローカル CI が既定。手順は `ops.config.json` の `ci.steps` で、アプリの仕事として `ops-kit job request local-ci <PR>` で頼む（結果は PR に書かれる。シェルで回した結果は記録に残らない）
-- GitHub Actions は、`envPrefix` に `_ACTIONS` を付けたリポジトリ変数が `on` のリポジトリでだけ動く（既定では作らない。雛形の `.github/workflows/` は動かない）。動かすと決めたリポジトリでは、`gh pr checks` が使えないときに `gh run list -R __OWNER__/__REPO__ --commit <sha>` で見る
+- GitHub Actions は、既定では workflow も変数も無い。使うと決めたら workflow を置き、`envPrefix` に `_ACTIONS` を付けたリポジトリ変数を `on` にする（`on` のリポジトリでだけ動く）。動かすと決めたリポジトリでは、`gh pr checks` が使えないときに `gh run list -R __OWNER__/__REPO__ --commit <sha>` で見る

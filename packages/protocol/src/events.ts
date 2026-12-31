@@ -117,12 +117,14 @@ export const AgentEvent = z.discriminatedUnion("t", [
    */
   z.object({
     t: z.literal("conduct.result"),
-    op: z.enum(["answer", "request", "stage", "start", "send", "notify"]).nullable(),
+    op: z.enum(["answer", "request", "stage", "start", "send", "notify", "show"]).nullable(),
     ok: z.boolean(),
     text: z.string(),
     workspaceId: z.string().optional(),
     taskId: z.string().optional(),
     askId: z.string().optional(),
+    /** The questions the screen draws under this result, each with the choice to show as chosen (its whole line). Records no answer. */
+    shows: z.array(z.object({ askId: z.string(), choice: z.string().optional() })).optional(),
     /** Set on the result of a proposal the person pressed: which one. */
     proposal: ConductProposalRef.optional(),
   }),

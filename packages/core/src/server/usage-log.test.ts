@@ -15,7 +15,7 @@ import { HistoryImporter } from "../history.ts";
 import { readBuiltinModel } from "../model-id.ts";
 import { runSuggestionTurn } from "../suggest-llm.ts";
 import { TaskManager } from "../tasks/manager.ts";
-import { bookLoggedResponses, bookRunningTotal } from "../usage-log.ts";
+import { bookLoggedResponses, bookRunningTotal, type RunningTotals } from "../usage-log.ts";
 import type { ServerContext } from "./context.ts";
 import { bookCutTurns, ledgerSessions, savedTotalOf, scanAndFile, scanUsageLogs, startUsageLog, type UsageLogScanDeps } from "./usage-log.ts";
 
@@ -861,11 +861,17 @@ test("a record file of another session that cannot be read does not keep a cut t
 const S = "sess-s";
 const sessionFile = () => join(projects, "p", `${S}.jsonl`);
 const line = (msg: string, input: number, seconds: number, entrypoint?: string) => claude({ session: S, msg, input, cwd: join(dir, "work"), entrypoint, ts: at(seconds) });
-const savedLine = (input: number) => JSON.stringify({ type: "cost-state", modelUsage: { "claude-opus-5-5": { inputTokens: input, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0 } } });
+const savedLine = (input: number, costUSD = 0) => JSON.stringify({ type: "cost-state", modelUsage: { "claude-opus-5-5": { inputTokens: input, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD } } });
 const append = (...lines: string[]) => appendFileSync(sessionFile(), lines.join("\n") + "\n");
-const daemonStarted = (seconds: number) => db.sqlite.query("INSERT INTO daemon_runs (started_at) VALUES (?)").run(Date.parse(at(seconds)));
-const report = (input: number, seconds: number) =>
-  bookRunningTotal(db, PRICING, readBuiltinModel, db.getTask("task-s")!, { t: "usage", source: "reported", model: "claude-opus-5-5", inputTokens: input, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, cumulative: true }, Date.parse(at(seconds)), "console", (t) => savedTotalOf(contextFor(), t));
+// what the daemon keeps of the runner's process that reports: a killed or resumed runner is a new one
+let running: RunningTotals;
+const restart = () => (running = { last: new Map() });
+const daemonStarted = (seconds: number) => {
+  restart();
+  db.sqlite.query("INSERT INTO daemon_runs (started_at) VALUES (?)").run(Date.parse(at(seconds)));
+};
+const report = (input: number, seconds: number, model = "claude-opus-5-5", costUsd = 0) =>
+  bookRunningTotal(db, PRICING, readBuiltinModel, db.getTask("task-s")!, { t: "usage", source: "reported", model, inputTokens: input, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd, cumulative: true }, Date.parse(at(seconds)), "console", running, (t) => (running.saved ??= { usage: savedTotalOf(contextFor(), t) }).usage);
 const importTerminal = () => new HistoryImporter(db, { projectsDir: projects, pollMs: 0 }).scan();
 // a terminal's response as the import reads a turn's end from it
 const terminal = (msg: string, input: number, seconds: number) => {
@@ -876,6 +882,7 @@ const terminalEnd = (seconds: number) => JSON.stringify({ type: "system", subtyp
 function claudeTask() {
   db.startUsageLogScan(1);
   rawTask("task-s", join(dir, "work"), S);
+  restart();
 }
 
 test.each([["saved its total before the next start", true], ["still ran at the next start, and saved its total after it", false]] as const)("a cut turn whose runner %s is counted once, before a resume and after it", async (_how, early) => {
@@ -931,11 +938,124 @@ test("a runner killed before it ever saved a total: the resumed report grew from
     errors.mockRestore();
     chmodSync(sessionFile(), 0o600);
   }
+  restart(); // the rolled-back report never happened
   report(130, 11);
   expect(ledgerInput(S)).toBe(100 + 20 + 130);
   expect(savedTotalOf(contextFor(), db.getTask("task-s")!)).toEqual([]);
   rmSync(sessionFile());
   expect(savedTotalOf(contextFor(), db.getTask("task-s")!)).toBeUndefined(); // no record: not known
+});
+
+// no turn is cut: the runner is killed between two turns, and the resumed one goes on from the total it last saved
+test.each([
+  ["saved before its last report: the resumed report is above it", 100, 105, 130, 100 + 5 + 30],
+  ["never saved: the resumed report is above the last one", null, null, 130, 100 + 130],
+  ["saved before its last report: the resumed report is below it", 100, 150, 130, 100 + 50 + 30],
+  ["saved after its last report, with what it used in between", 120, null, 127, 127],
+] as const)("a runner killed after its turn ended, having %s", (_how, saved, second, resumed, total) => {
+  claudeTask();
+  writeFile(sessionFile(), [line("first", 100, 1)]);
+  report(100, 2);
+  if (saved !== null) append(savedLine(saved));
+  if (second !== null) report(second, 3);
+  restart();
+  report(resumed, 10);
+  expect(ledgerInput(S)).toBe(total);
+});
+
+test("a saved cost below the reported one by its rounding only does not book the total again", () => {
+  const model = "claude-opus-5-5";
+  claudeTask();
+  writeFile(sessionFile(), [line("first", 100, 1)]);
+  report(100, 2, model, 0.1 + 0.2);
+  append(savedLine(100, 0.3));
+  restart();
+  expect(report(100, 10, model, 0.3)).toBe(false);
+  expect(report(110, 11, model, 0.35)).toBe(true);
+  expect(ledgerInput(S)).toBe(110);
+  expect(db.sqlite.query<{ usd: number }, []>("SELECT SUM(cost_usd) AS usd FROM ledger").get()!.usd).toBeCloseTo(0.35, 9);
+});
+
+test("a report whose row could not be written is not the start of the process's next one", () => {
+  claudeTask();
+  writeFile(sessionFile(), [line("first", 100, 1)]);
+  report(100, 2);
+  const insert = spyOn(db, "insertLedger").mockImplementationOnce(() => {
+    throw new Error("disk full");
+  });
+  try {
+    expect(() => report(150, 3)).toThrow("disk full");
+  } finally {
+    insert.mockRestore();
+  }
+  report(180, 4);
+  expect(ledgerInput(S)).toBe(180);
+});
+
+test("a model that did not grow in a resumed process's first report grows from that report in the next one", () => {
+  const other = "claude-haiku-5-5";
+  const counts = (input: number) => ({ inputTokens: input, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0 });
+  claudeTask();
+  writeFile(sessionFile(), [line("first", 100, 1)]);
+  report(100, 2);
+  report(40, 2, other);
+  append(JSON.stringify({ type: "cost-state", modelUsage: { "claude-opus-5-5": counts(100), [other]: counts(40) } }));
+  report(105, 3);
+  report(50, 3, other);
+  restart();
+  report(130, 10);
+  expect(report(40, 10, other)).toBe(false);
+  report(135, 11);
+  report(45, 11, other);
+  expect(ledgerInput(S)).toBe(100 + 5 + 30 + 5 + (40 + 10 + 5));
+});
+
+test("a resumed runner whose record cannot be read grows from its last reported total", () => {
+  claudeTask();
+  writeFile(sessionFile(), [line("first", 100, 1)]);
+  report(100, 2);
+  append(savedLine(100));
+  report(105, 3);
+  restart();
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  chmodSync(sessionFile(), 0);
+  try {
+    report(130, 10);
+    expect(ledgerInput(S)).toBe(130);
+  } finally {
+    errors.mockRestore();
+    chmodSync(sessionFile(), 0o600);
+  }
+});
+
+test("a reply to a done Task whose runner was killed: the daemon's new process grows from the saved total, and its next report from its own last one", async () => {
+  claudeTask();
+  mkdirSync(join(dir, "work"));
+  db.updateTask("task-s", { status: "done" });
+  writeFile(sessionFile(), [line("first", 100, 1)]);
+  report(100, 2);
+  append(savedLine(100));
+  report(105, 3);
+  const total = (input: number): AgentEvent => ({ t: "usage", source: "reported", model: "claude-opus-5-5", inputTokens: input, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, cumulative: true });
+  const resumed: AgentEvent[] = [{ t: "session.start", runner: "claude", runnerSessionId: S, cwd: dir }, total(130), total(133), { t: "session.end", status: "ok", summary: "" }];
+  const cfg = loadConfig({ SWITCHBOARD_HOME: dir, SWITCHBOARD_PORT: "0", ...NO_HISTORY, SWITCHBOARD_CLAUDE_PROJECTS: projects, SWITCHBOARD_CODEX_HOME: join(dir, "codex") });
+  const adapter = { ...fakeAdapter(resumed, { hasSession: () => true }), usageLog: createClaudeAdapter().usageLog! };
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const server = await startServer(cfg, [adapter], { port: 0 });
+    try {
+      const sent = await fetch(`http://127.0.0.1:${server.server.port}/api/tasks/task-s/send`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "続けて" }) });
+      expect(sent.status).toBe(200);
+      await waitFor(async () => db.getTask("task-s")!.status === "done" && ledgerInput(S) !== 105);
+      expect(ledgerInput(S)).toBe(100 + 5 + 30 + 3);
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    log.mockRestore();
+    warn.mockRestore();
+  }
 });
 
 test("a turn cut again after its runner saved a total that holds the turn booked before is booked alone", () => {

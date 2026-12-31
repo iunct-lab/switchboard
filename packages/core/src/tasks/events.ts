@@ -429,8 +429,10 @@ export abstract class TaskEvents extends TaskManagerState {
           this.db.insertLedger(ledgerRowFor(this.pricing?.(), this.readModel, task, ev, env.ts, { session: task.runnerSessionId ?? null, login: this.loginKind?.(task) }));
           this.checkBudget(taskId, live, task);
         } else if (ev.source === "reported") {
-          // a running total of the session (Claude): the row is what it grew by since the last one of this model
-          if (bookRunningTotal(this.db, this.pricing?.(), this.readModel, task, ev, env.ts, this.loginKind?.(task), (t) => (live.startTotal ??= { usage: this.savedTotal?.(t) }).usage)) this.checkBudget(taskId, live, task);
+          // a running total of the session (Claude): the row is what it grew by (`bookRunningTotal`)
+          live.running ??= { last: new Map() };
+          const running = live.running;
+          if (bookRunningTotal(this.db, this.pricing?.(), this.readModel, task, ev, env.ts, this.loginKind?.(task), running, (t) => (running.saved ??= { usage: this.savedTotal?.(t) }).usage)) this.checkBudget(taskId, live, task);
         }
         break;
       case "artifact": {

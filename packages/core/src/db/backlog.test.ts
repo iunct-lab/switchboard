@@ -111,7 +111,7 @@ test("the rules shrink what is sent and read the same afterwards; what is not se
   expect(before.screen).not.toBeNull();
   expect(before.answerOps.length).toBe(1);
 
-  const first = db.shrinkSentBacklogOperations(BEFORE, ANSWER_HEADING);
+  const first = db.shrinkSentBacklogOperations(BEFORE, [ANSWER_HEADING]);
   expect(first).toEqual({ deleted: 1, shrunk: 3 });
 
   // (c) every read answers as it did
@@ -137,7 +137,7 @@ test("the rules shrink what is sent and read the same afterwards; what is not se
   expect(rowsOf(["comment-answer"])[0]).toMatchObject({ payload: JSON.stringify({ body: "## 回答\n\n承認します", screen: true }) });
 
   // a second run finds nothing left to change
-  expect(db.shrinkSentBacklogOperations(BEFORE, ANSWER_HEADING)).toEqual({ deleted: 0, shrunk: 0 });
+  expect(db.shrinkSentBacklogOperations(BEFORE, [ANSWER_HEADING])).toEqual({ deleted: 0, shrunk: 0 });
   expect(readsOf()).toEqual(before);
 });
 
@@ -145,7 +145,7 @@ test("a shrink without a sent operation older than the keep time changes nothing
   op(FRESH, { id: "fresh", kind: "comment", targetKind: "comment", target: "local:x", issue: "I_12", payload: { body: "新しい" } });
   db.setBacklogOperationResult("fresh", { status: "done" }, FRESH);
   const rows = rowsOf(["fresh"]);
-  expect(db.shrinkSentBacklogOperations(BEFORE, ANSWER_HEADING)).toEqual({ deleted: 0, shrunk: 0 });
+  expect(db.shrinkSentBacklogOperations(BEFORE, [ANSWER_HEADING])).toEqual({ deleted: 0, shrunk: 0 });
   expect(rowsOf(["fresh"])).toEqual(rows);
 });
 

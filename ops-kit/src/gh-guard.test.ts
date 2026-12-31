@@ -68,7 +68,17 @@ describe("ops-kit/bin/gh", () => {
       expect(r.err).toMatch(/approval-url|device-code/);
       expect(r.err + r.out).not.toContain("QWJK");
     }
-  }, 30_000); // time assumption (a flake): 11 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
+    const body = "A".repeat(40);
+    for (const [kind, value] of [
+      ["anthropic-token", `${"sk"}-ant-oat01-${body}`],
+      ["openai-key", `${"sk"}-proj-${body}${"T3Blbk"}FJ${body}`],
+    ] as const) {
+      const r = run(["issue", "comment", "1", "--body", `一行目\n${value}`]);
+      expect({ kind, code: r.code, called: r.called }).toEqual({ kind, code: 1, called: null });
+      expect(r.err).toContain(`${kind}、2 行目`);
+      expect(r.err + r.out).not.toContain(body);
+    }
+  }, 30_000); // time assumption (a flake): 13 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("a name of the host's AWS config stops a write, by kind and line only; without the name it passes", () => {
     const file = join(dir, "named.md");

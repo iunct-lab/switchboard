@@ -109,13 +109,15 @@ export const conductorSituation = (sc: Pick<ServerContext, "db" | "cfg" | "setti
   const records = own ? sc.db.listEvents(own.id) : [];
   const events = records.map((e) => e.ev);
   // the ids of the earlier messages too: the next one may speak of the Task without its id
-  const said = handoverOf(events, sc.settings().conductor.recentExchanges).exchanges.map((e) => e.person).reverse();
+  const recent = handoverOf(events, sc.settings().conductor.recentExchanges).exchanges.reverse();
+  const said = recent.map((e) => e.person);
   return situationOf({
     asks: sc.asksOf(sc.storedBacklogNow()).asks,
     workspaces: sc.db.listWorkspaces(),
     tasks: sc.db.listWorkingTasks("display").filter((t) => t.origin !== "conductor" && t.archivedAt === null),
     results: resultsOf(events),
     words,
+    said: recent.flatMap((e) => [e.person, e.reply]).map(withoutAttachments),
     reports: reportsOf(events),
     returns: returnsOf(events),
     patrols: patrolsOf(records),

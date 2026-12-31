@@ -286,7 +286,7 @@ Reads the AWS bill of the account this instance runs in and reports where the mo
 Checks, in one run, the lines that only a look after the merge can tick, in the PBIs of this workspace that are being
 checked. It closes a PBI whose lines are all met. For an unmet line it sends the PBI back to be fixed, or, when the
 line's pass value was provisional and the fix is not what is missing, asks the person. This is the one sample that
-writes a PBI: its body (the ticks), its comments, its Status and, with a question, its label, through `ops-kit backlog`
+writes a PBI: its body (the ticks and a corrected way of counting), its comments, its Status and, with a question, its label, through `ops-kit backlog`
 and the steps of the `pbi-complete` skill, and a repair Task for a line that needs one. It changes no file of the
 repository.
 
@@ -322,6 +322,18 @@ repository.
     it only when the reading shows what the line asks. A line with a later `after` is not looked at and is not
     reported as left. A line with no `after` (no date, or one that could not be read) cannot be checked: it is left,
     with that reason, so the report names it on every run until its date is fixed.
+- **A line that counts records** (a number of occurrences or a rate read from stored records): read the rows it
+  counts, not only the number, before deciding that the line is met or unmet.
+- **An obvious error in the counting** (`明らかな誤り` in the `issue-workflow` skill; every line that counts records,
+  provisional or not, met or not): the count takes in what happened before the period, what the line or the PBI says is
+  not a target, or something other than what the line says, and the counting can be corrected without changing the pass
+  value or the aim of the line. Do not ask: correct the counting, write the numbers from before and after the change
+  under both the old and the new counting (four numbers) in the `決定ログ`, check the corrected line again, and say so
+  in `## 確認の結果` and in the report. A corrected line that is still unmet is handled as the items below say.
+- **A correction that is not one to make without asking** (a way of counting that reads either way, so not clearly one of
+  those three errors, or a correction that would change the pass value or the aim of the line; met or not, provisional or
+  not): do not tick the line and cut no Task. Ask with the same `## 判断待ち`, options and label as for
+  an unmet line with a provisional value below, with the numbers under both readings, and leave the Status at In review.
 - **A met line** is ticked (`- [x]`) in the PBI's body, with the proof at the end of the line: the command and its
   output, the URL of the picture. Only a line with proof is ticked. A PBI whose criteria are all ticked and which has
   no user check left is closed by step 6 of `pbi-complete`, from its item 2 on (the lines the check before closing
@@ -338,7 +350,8 @@ repository.
   `直しが残る` gets the repair Task above. For the
   other two cut no Task: put `## 判断待ち` on the PBI with the analysis, the options `直す`, `条件を直す` and
   `効果を認めて閉じる`, the line `**進め方**: 止めて待つ` and the label `needs-decision`, and leave the Status at
-  In review. The value and the way it is counted change only after the answer, and the change goes in the `決定ログ`.
+  In review. The pass value, the aim of a line, and a way of counting that reads either way change only after the
+  answer, and the change goes in the `決定ログ`.
 - **A line whose question is answered** and whose answer is not carried out yet is not asked about again: do what the
   same paragraph of `issue-workflow` says for the answer. `直す` gets the repair Task above and the Status In progress;
   `条件を直す` corrects the line, which is then checked as corrected; `効果を認めて閉じる` turns the line into one

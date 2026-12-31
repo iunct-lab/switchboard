@@ -8,8 +8,9 @@
  */
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { choiceKey, ConductOp, myTurnAsks, type AgentEvent, type Ask, type AskAnswer, type AskAnswerResult, type ConductFence, type ConductProposalRef, type NotifyWhen, type Workspace } from "@switchboard/protocol";
+import { choiceKey, ConductOp, isRecommendedChoice, myTurnAsks, type AgentEvent, type Ask, type AskAnswer, type AskAnswerResult, type ConductFence, type ConductProposalRef, type NotifyWhen, type Workspace } from "@switchboard/protocol";
 import { GATE_PREFIX } from "../asks-gate.ts";
+import { isWithdrawnAsk, QUESTION_WITHDRAWN } from "../backlog-edit.ts";
 import { ACTION_NAME, PROPOSAL_PRESSED } from "../backlog-prompt.ts";
 import { storedIssueReader } from "../backlog-stored.ts";
 import { hidesNudges, MAX_RULES, rulesOf } from "../conductor-rules.ts";
@@ -29,6 +30,7 @@ type Result = Omit<ResultEvent, "t" | "op" | "proposal">;
 /** What an operation goes on: the person's messages of the turn that wrote it, or their press on a patrol's proposal. */
 type From = { words: string[] } | { pressed: true };
 type Answer = Extract<ConductOp, { op: "answer" }>;
+type Show = NonNullable<Result["shows"]>[number];
 
 /** The kinds of question words may answer. A tool approval, a wait and a notice are answered by their buttons. */
 const BY_WORDS: ReadonlySet<Ask["kind"]> = new Set(["decision", "check", "stop", "confirmation"]);
@@ -46,10 +48,23 @@ const quoteOf = (words: string[]): string => `利用者の発言（指揮の会�
 /** What a Task is given after the conductor's text: whose it is. A pressed proposal holds no words of the person's. */
 const saidBy = (from: From): string => ("words" in from ? quoteOf(from.words) : PROPOSAL_PRESSED);
 
+const titleOf = (ask: Ask): string => (ask.pbi ? `#${ask.pbi.number} ${ask.pbi.title}` : (ask.task?.title ?? ask.source.label));
+
+/** The choice of the question `said` names: its whole line, or its short head. None when it names none, or more than one. */
+const choiceNamed = (ask: Ask, said: string): string | undefined => {
+  const whole = ask.choices.filter((c) => c === said);
+  const hits = whole.length ? whole : ask.choices.filter((c) => choiceKey(c) === said);
+  return hits.length === 1 ? hits[0] : undefined;
+};
+
+/** A question put into the conversation; `choice` is shown as chosen only when it is one of now and permits nothing. */
+const shown = (ask: Ask, choice: string | undefined): Show =>
+  choice === undefined || holdsGrant(choice) || ask.grants[ask.choices.indexOf(choice)] ? { askId: ask.id } : { askId: ask.id, choice };
+
 const subjectOf = (op: ConductOp): string =>
-  op.op === "answer" ? `問い ${oneLine(op.ask)} への回答` : op.op === "notify" ? "知らせ方の追加" : op.op === "send" ? `Task ${oneLine(op.taskId)} への連絡` : `workspace ${oneLine(op.workspaceId)} への${op.op === "request" ? "要望" : " Task の開始"}`;
+  op.op === "show" ? "問いの表示" : op.op === "answer" ? `問い ${oneLine(op.ask)} への回答` : op.op === "notify" ? "知らせ方の追加" : op.op === "send" ? `Task ${oneLine(op.taskId)} への連絡` : `workspace ${oneLine(op.workspaceId)} への${op.op === "request" ? "要望" : " Task の開始"}`;
 const idsOf = (op: ConductOp): Pick<Result, "askId" | "taskId" | "workspaceId"> =>
-  op.op === "answer" ? { askId: op.ask } : op.op === "send" || op.op === "notify" ? {} : { workspaceId: op.workspaceId };
+  op.op === "answer" ? { askId: op.ask } : op.op === "send" || op.op === "notify" || op.op === "show" ? {} : { workspaceId: op.workspaceId };
 /** A result of an operation not carried out. A `taskId` is a link to that Task, so it names one that exists. */
 const refused = (op: ConductOp, why: string, taskId?: string): Result => ({
   ok: false,
@@ -60,13 +75,19 @@ const refused = (op: ConductOp, why: string, taskId?: string): Result => ({
 
 async function answer(sc: Context, op: Answer, words: string[]): Promise<Result> {
   const no = (why: string) => refused(op, why);
-  const buttons = (why: string) => no(`${why}。画面のボタンで答えてください`);
-  // the button asks for the passkey again before a confirmation (routes/asks.ts); words carry no such check
-  if (op.ask.startsWith("proceed:") && sc.cfg.sessionPublicKey) return buttons("パスキーで確かめる問いです");
-  if (op.ask.startsWith("batch:") || op.ask.startsWith("proceed-all:")) return buttons("まとまりへの回答です");
-  if (isConfigAsk(op.ask)) return buttons("workspace の設定の変更です");
+  // before the refusals that send the person to a button: a question taken back has none
+  if (isWithdrawnAsk(sc.db, op.ask)) return no(QUESTION_WITHDRAWN);
   // the id whole, as the state gave it: none is guessed from a part of it
   const ask = myTurnAsks((await sc.currentAsks()).asks).find((a) => a.id === op.ask);
+  // the question's buttons come with the refusal, so the person has them where they are
+  const buttons = (why: string, choice?: string): Result => ({ ...no(`${why}。画面のボタンで答えてください`), ...(ask ? { shows: [shown(ask, choice)] } : {}) });
+  // the button asks for the passkey again before a confirmation (routes/asks.ts); words carry no such check
+  if (op.ask.startsWith("proceed:") && sc.cfg.sessionPublicKey) {
+    const said = !ask ? undefined : "choice" in op ? choiceNamed(ask, op.choice) : "confirm" in op && op.confirm ? ask.choices.find((c) => isRecommendedChoice(c, ask.recommendation)) : undefined;
+    return buttons("パスキーで確かめる問いです", said);
+  }
+  if (op.ask.startsWith("batch:") || op.ask.startsWith("proceed-all:")) return buttons("まとまりへの回答です");
+  if (isConfigAsk(op.ask)) return buttons("workspace の設定の変更です");
   if (!ask) return no("開いている利用者の番の問いに、この id はありません");
   if (ask.kind === "approval") return buttons("ツールの承認です");
   if (ask.id.startsWith(GATE_PREFIX)) return buttons("マージ判定の問いです");
@@ -81,11 +102,10 @@ async function answer(sc: Context, op: Answer, words: string[]): Promise<Result>
   let given: AskAnswer;
   let said: string;
   if ("choice" in op) {
-    const whole = ask.choices.filter((c) => c === op.choice);
-    const hits = whole.length ? whole : ask.choices.filter((c) => choiceKey(c) === op.choice);
-    if (hits.length !== 1) return no("その選択肢は今の問いにありません");
-    given = { kind: "choice", choice: hits[0]!, note: quote };
-    said = hits[0]!;
+    const hit = choiceNamed(ask, op.choice);
+    if (hit === undefined) return no("その選択肢は今の問いにありません");
+    given = { kind: "choice", choice: hit, note: quote };
+    said = hit;
   } else if ("confirm" in op) {
     if (!op.confirm && !op.text) return no("違うときは理由が要ります");
     given = { kind: "confirm", ok: op.confirm, text: op.text ? read(op.text) : quote };
@@ -105,15 +125,41 @@ async function answer(sc: Context, op: Answer, words: string[]): Promise<Result>
   // a reply that did not reach the Task leaves the question as it was
   if (resume?.state === "failed" && done.ask?.state === ask.state) return no(resume.reason ?? "Task に届きませんでした");
   const after = resume?.state === "failed" ? `（続きは始まっていません: ${resume.reason}）` : resume?.state === "queued" ? `（続きは待ちです: ${resume.reason}）` : "";
-  const title = ask.pbi ? `#${ask.pbi.number} ${ask.pbi.title}` : (ask.task?.title ?? ask.source.label);
   const taskId = resume?.taskId ?? ask.task?.id;
   return {
     ok: true,
-    text: `回答しました: ${short(title)} → ${short(said)}${after}`,
+    text: `回答しました: ${short(titleOf(ask))} → ${short(said)}${after}`,
     askId: ask.id,
     ...(taskId ? { taskId } : {}),
     ...(ask.workspace ? { workspaceId: ask.workspace.id } : {}),
   };
+}
+
+/** Names the questions the screen draws in the conversation. Nothing is answered and no permission is recorded. */
+async function show(sc: Context, op: ConductOp & { op: "show" }): Promise<Result> {
+  const mine = myTurnAsks((await sc.currentAsks()).asks);
+  const shows = new Map<string, Show>();
+  const misses: string[] = [];
+  // a later item that names no choice leaves the one an earlier item gave
+  const put = (s: Show) => shows.set(s.askId, { ...shows.get(s.askId), ...s });
+  for (const item of op.items) {
+    if ("ask" in item) {
+      const ask = mine.find((a) => a.id === item.ask);
+      if (!ask) {
+        misses.push(`問い ${oneLine(item.ask)} は開いている利用者の番の問いにありません`);
+        continue;
+      }
+      const choice = item.choice === undefined ? undefined : choiceNamed(ask, item.choice);
+      if (item.choice !== undefined && choice === undefined) misses.push(`${short(titleOf(ask))} の選択肢「${short(item.choice)}」は今の問いに無いので、選ばずに出します`);
+      put(shown(ask, choice));
+    } else {
+      const found = mine.filter((a) => a.workspace?.id === item.workspaceId && [a.issue?.number, a.pbi?.number, a.task?.stageIssue].includes(item.issue));
+      if (!found.length) misses.push(`#${item.issue} に開いている利用者の番の問いはありません`);
+      for (const ask of found) put({ askId: ask.id });
+    }
+  }
+  if (!shows.size) return refused(op, misses.join("／"));
+  return { ok: true, text: `問いを ${shows.size} 件出しました${misses.length ? `（${misses.join("／")}）` : ""}`, shows: [...shows.values()] };
 }
 
 async function request(sc: Context, op: ConductOp & { op: "request" }, ws: Workspace, from: From): Promise<Result> {
@@ -183,6 +229,7 @@ const taskOf = (sc: Context, op: ConductOp): string | undefined => (op.op === "s
 async function carryOut(sc: Context, op: ConductOp, from: From): Promise<Result> {
   // whatever the record holds: a question is answered by the person's words or its buttons, never by a proposal
   if (op.op === "answer") return "words" in from ? answer(sc, op, from.words) : refused(op, "見回りの案からは、問いには答えません。問いのカードのボタンで答えてください");
+  if (op.op === "show") return "words" in from ? show(sc, op) : refused(op, "見回りの案からは、問いは出しません");
   // the text is the conductor's: a grant sentence in it goes nowhere
   if (holdsGrant(op.text)) return refused(op, "許可の文は、指揮からは運びません", taskOf(sc, op));
   // what the person is told is theirs to say: from their own turn alone
@@ -207,7 +254,7 @@ async function carryAndRecord(sc: Context, taskId: string, op: ConductOp, from: 
     const since = op.op === "send" ? sc.db.nextSeq(op.taskId) : 0;
     const result = await carryOut(sc, op, from);
     const ev = record(sc, taskId, op, result, proposal);
-    // every operation but an answer to a question sets a Task to work, whose end is told in the conversation
+    // every operation but an answer to a question (a shown one has no Task) sets a Task to work, whose end is told in the conversation
     if (result.ok && result.taskId && op.op !== "answer") awaitReturn(sc, result.taskId, since);
     return ev;
   } catch (e) {

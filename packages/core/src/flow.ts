@@ -9,7 +9,7 @@ import { bundleTasks, deferredTasksSince, tasksOfIssues, type Db } from "./db.ts
 import { readStoredRecords } from "./backlog-stored.ts";
 import { flowOutliers } from "./flow-outliers.ts";
 import { requestOf } from "./backlog-item.ts";
-import { questionsAnswered } from "./backlog-comments.ts";
+import { isQuestion, isWithdrawal, questionsAnswered, questionsWithdrawn } from "./backlog-comments.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { closesOf } from "./backlog-fetch.ts";
 import type { StoredRecords } from "../../../ops-kit/src/backlog-client.ts";
@@ -36,7 +36,6 @@ const REVIEW = /^\[(?!subagent\])[a-z0-9][a-z0-9-]*\] review/;
 const CLAIM = /^(<!-- parallel-guard:task-claim -->|着手)/m; // a line of its own, not only the comment's first
 const CLAIM_TOKEN = /^<!-- parallel-guard:task-claim (\S+) -->/m;
 const WITHDRAW = /<!-- parallel-guard:withdraw (\S+) -->/; // a Task that yielded takes its claim back: it had not started
-const ASK = /^## 判断待ち/;
 const ANSWER = /^## 回答/;
 
 const ms = (iso: string): number => Date.parse(iso);
@@ -54,7 +53,7 @@ export function median(xs: number[]): number | null {
  * How long one Issue waited for the person: each `## 判断待ち` waits until the `## 回答` that closes it — one that names
  * it (`— 問い <time>`) closes it alone, one that names none closes every ask before it (`questionsAnswered`) — and the
  * time counted is the length of the union of those spans (two asks that waited over the same time count it once). An ask
- * that no answer closed counts nothing (still open or lost).
+ * that no answer closed counts nothing (still open or lost), nor does one taken back (`questionsWithdrawn`).
  */
 function userWait(comments: RawComment[]): number {
   const asked: number[] = []; // when each ask so far was asked
@@ -62,9 +61,12 @@ function userWait(comments: RawComment[]): number {
   const spans: Array<[number, number]> = [];
   for (const c of sorted(comments)) {
     const at = ms(c.createdAt);
-    if (ASK.test(c.body)) {
+    if (isQuestion(c.body)) {
       asked.push(at);
       open.push(at);
+    } else if (isWithdrawal(c.body)) {
+      const gone = new Set(questionsWithdrawn(c.body, asked, at));
+      open = open.filter((q) => !gone.has(q));
     } else if (ANSWER.test(c.body) && open.length) {
       const closed = new Set(questionsAnswered(c.body, asked));
       for (const q of open) if (closed.has(q)) spans.push([q, at]);
@@ -124,7 +126,7 @@ export function flowOfPbi(raw: RawPbi, requestCreatedAt: string | null): Omit<Fl
     closedAt: raw.closedAt,
     stages,
     userWaitMs: [raw.comments, ...tasks.map((t) => t.comments)].reduce((sum, cs) => sum + userWait(cs), 0), // pair ask and answer within one Issue
-    userWaits: [raw.comments, ...tasks.map((t) => t.comments)].reduce((sum, cs) => sum + cs.filter((c) => ASK.test(c.body)).length, 0),
+    userWaits: [raw.comments, ...tasks.map((t) => t.comments)].reduce((sum, cs) => sum + cs.filter((c) => isQuestion(c.body)).length, 0),
     reviewRounds: prs.map((p) => p.comments.filter((c) => REVIEW.test(c.body)).length),
     taskIssues: tasks.length,
     startAt: start,

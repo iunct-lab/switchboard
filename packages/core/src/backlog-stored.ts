@@ -23,7 +23,7 @@ import { claimOn, sessionOn, withOverlap } from "./backlog-overlap.ts";
 import { claimTaskOf } from "./backlog-worker.ts";
 import { awaitingReply, isUnblocked, isWaiting, notResumed, autoActionsOf } from "./backlog-pick.ts";
 import { reduceStops } from "./stops.ts";
-import { ANSWER_HEADING, DECISION_HEADING, type Comment, type SubTask, isRecordedQuestion, latestDecision, latestAnswer, answerToCarry, proceedingOf, heldSince, questionIdsOnRecord, taskDecision, latestReport, PBI_COMPLETE_MARK } from "./backlog-comments.ts";
+import { ANSWER_HEADING, DECISION_HEADING, type Comment, type SubTask, isRecordedDecision, isRecordedQuestion, latestDecision, latestAnswer, answerToCarry, proceedingOf, heldSince, questionIdsOnRecord, taskDecision, latestReport, PBI_COMPLETE_MARK } from "./backlog-comments.ts";
 import { type PbiWait, waitsOf, type WaitTarget, storedIssueTarget, readClosedTasks, withWaits, withConfirmDecisions, withPrereqs } from "./backlog-waits.ts";
 import { autoStartHeld, eventsOf } from "./stage-start-gate.ts";
 import type { BacklogCreatePayload } from "./backlog-edit.ts";
@@ -133,12 +133,12 @@ function withComments(asked: BacklogItem[], building: number[], commentsOf: (n: 
 /**
  * Puts each unanswered 推奨で進める question of an open PBI (`proceeding`, read from the stored comments) into `unconfirmed` of the
  * items it keeps from implementing on their own: the PBI, the Issue the question is asked on when that is the request itself,
- * and the request the PBI came from. A question closed (the PBI closed) or answered (`answer`) holds nothing. A question the
+ * and the request the PBI came from. A question closed (the PBI closed), answered (`answer`) or taken back (`withdrawn`) holds nothing. A question the
  * app has on record also goes into `unconfirmedRecorded` (the prompts of a planning stage name it).
  */
 export function markUnconfirmed(items: BacklogItem[], proceeding: ProceedingQuestion[]): void {
   for (const q of proceeding) {
-    if (q.answer !== null || !q.pbi.open) continue;
+    if (q.answer !== null || q.withdrawn !== null || !q.pbi.open) continue;
     const named = new Set([q.pbi.number, q.issue.number]);
     const origins = new Set(items.filter((i) => named.has(i.number) && i.origin !== null).map((i) => i.origin!));
     for (const i of items) {
@@ -227,10 +227,10 @@ export function waitReaderOf(db: Db, ws: Pick<BacklogWorkspace, "id">, source: B
   const sentAt = new Map(records.flatMap((r) => (r.objectKind === "comment" && r.remote ? [[r.externalId, r.remote.createdAt] as const] : [])));
   const answers = recordedAnswers(db.listBacklogAnswerOperations(source, ANSWER_HEADING), (id) => numbers.get(id), (id) => sentAt.get(id));
   const judged = new Map<number, Comment[]>();
-  // the questions the app wrote, by the same record the view's mark reads (`questionIdsOnRecord`); read when the first
-  // question comment is met (the query goes through every operation, too slow to run for nothing on a Task's screen)
+  // the questions and withdrawals the app wrote, by the same record the view's mark reads (`questionIdsOnRecord`); read when
+  // the first such comment is met (the query goes through every operation, too slow to run for nothing on a Task's screen)
   let questions: Map<string, string> | null = null;
-  const asRecorded = (c: Comment) => c.body.trimStart().startsWith(DECISION_HEADING) && isRecordedQuestion(c.body, commentIds.get(c) ?? "", (questions ??= questionIdsOnRecord(db.listBacklogAnswerOperations(source, DECISION_HEADING))));
+  const asRecorded = (c: Comment) => c.body.trimStart().startsWith(DECISION_HEADING) && isRecordedDecision(c.body, commentIds.get(c) ?? "", (questions ??= questionIdsOnRecord(db.listBacklogAnswerOperations(source, DECISION_HEADING))));
   const commentsOf = (n: number) => {
     if (!judged.has(n)) judged.set(n, judgedComments(comments.get(n) ?? [], answers.get(n) ?? []).map((c) => (asRecorded(c) ? { ...c, recorded: true as const } : c)));
     return judged.get(n)!;

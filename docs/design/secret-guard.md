@@ -54,7 +54,9 @@ This keeps a slip or a shortcut from merging what the judgement did not pass; it
 - Everything else (the other arguments, the exit code, the output) is unchanged
 - An unreadable file is passed on unchecked, only that file (`gh` reports the failure in its own words). The other texts of the same command are checked
 
-Kinds it checks: `approval-url` (a URL with `user_code=`), `device-code`, `aws-key`, `github-token`, `private-key`, `bearer-token`, `account-id`, `sso-start-url`, `invite-secret` (the value after `#k=`), `aws-profile` (below). Masked writings (`XXXX-XXXX`, `#k=…`, `<profile>`) do not hit.
+The kinds it checks, and the shape of each, are `RULES` in `ops-kit/src/secrets.ts`. Masked writings (`XXXX-XXXX`, `#k=…`, `<profile>`) do not hit.
+
+`anthropic-token` and `openai-key`: no official specification of either shape was found, so they are taken from the rules of a public scanner (gitleaks) and from the characters the values start with. An Anthropic value is `sk-ant-`, a type and a number (`api03`, `admin01`, `oat01`, `ort01`), then 20 characters or more. An OpenAI API key is `sk-` with `T3BlbkFJ` inside. Not covered: an OAuth client secret (its shape is not public; it hits only when it happens to have the shape above) and the tokens of a Codex sign-in (they start with no fixed characters).
 
 `account-id` looks at 12-digit numbers by value and by context (decided 2026-10-23). A 12-digit number also appears by accident inside UUIDs, hashes and ids, so rather than adding exceptions by shape, it hits only what has a reason to hit.
 - Value: a 12-digit number written in the AWS config of the machine where the check runs (`AWS_CONFIG_FILE`, otherwise `~/.aws/config`; the same one file as `aws-profile`) (`sso_account_id`, inside an ARN such as `role_arn`) hits wherever it is written, with no word needed, as long as it is not adjacent to other digits (bare, embedded in a profile name such as `dev<12 digits>-admin`, at the position of the last group of a UUID). The config's values are used only for comparison; they are not written to a file and not hashed

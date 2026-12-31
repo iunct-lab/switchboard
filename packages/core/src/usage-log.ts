@@ -11,7 +11,7 @@ import { UNNAMED_TASK_ID } from "@switchboard/protocol";
 import type { Db } from "./db.ts";
 import type { LedgerSessionRows, LoggedSessionTotals, UnnamedLog } from "./db/usage-log.ts";
 import type { ModelReader } from "./model-id.ts";
-import { ledgerRowFor, usageSince } from "./pricing.ts";
+import { ledgerRowFor, type ReportedTotal, usageSince } from "./pricing.ts";
 
 /**
  * What a scan reads once and uses for every response it books: the Tasks and the jobs (listed once, not per response),
@@ -138,11 +138,23 @@ export interface BookOptions {
   onBooked?: (r: LoggedResponse, taskId: string) => void;
 }
 
+/** What is kept of one runner process's cumulative reports, in memory: a new process starts from what the runner saved. */
+export interface RunningTotals {
+  /** The total the runner had saved, once read from its record. */
+  saved?: { usage: SavedTotal["usage"] | undefined };
+  /** The total this process last reported, per model: its next report grows from it. */
+  last: Map<string | null, ReportedTotal>;
+}
+
+const TOKEN_KEYS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] as const;
+
 /**
- * Books what a cumulative report (Claude's `result`) grew by since the Task's last row of this model and session. After a
- * turn booked from the records it grows from the total the runner had `saved` when it last exited by itself, as
- * that is where a resume starts: the saved total may hold the booked turn, or not (killed). Empty = it never saved one, so
- * the resume started from 0; undefined = not known, and the last row stays the start. False when nothing grew.
+ * Books what a cumulative report (Claude's `result`) grew by. A process's next report of a model grows from its last one.
+ * Its first grows from the older of the Task's last row of this model and session, and the total the runner had `saved`
+ * when it last exited by itself, as that is where a resume starts: saved is older where a token count of it is below the
+ * row's (the cost is not compared: it wavers by rounding), and newer where it holds what was used after the last report.
+ * After a turn booked from the records the row does not count, and it grows from the saved total. Empty = the runner never
+ * saved one, so the resume started from 0; undefined = not known, and the last row stays the start. False when nothing grew.
  */
 export function bookRunningTotal(
   db: Db,
@@ -152,22 +164,36 @@ export function bookRunningTotal(
   ev: Extract<AgentEvent, { t: "usage" }>,
   ts: number,
   login: LoginKind | undefined,
+  running: RunningTotals,
   saved?: (task: Task) => SavedTotal["usage"] | undefined,
 ): boolean {
   const session = task.runnerSessionId ?? null;
   const model = ev.model ?? null;
-  const from = session !== null && db.bookedSinceTotal(task.runner, session, task.id, model) ? saved?.(task) : undefined;
-  let prev = db.lastReportedTotal(task.id, model);
-  let credit = prev ? 0 : db.migratedCredit(task.id, session);
-  if (from) {
-    const of = from.find((u) => (u.model ?? null) === model);
-    prev = of ? { session, inputTokens: of.inputTokens, outputTokens: of.outputTokens, cacheReadTokens: of.cacheReadTokens, cacheWriteTokens: of.cacheWriteTokens, costUsd: of.costUsd ?? 0 } : null;
-    credit = 0;
+  const own = running.last.get(model);
+  let prev = own?.session === session ? own : null;
+  let credit = 0;
+  if (!prev) {
+    const cut = session !== null && db.bookedSinceTotal(task.runner, session, task.id, model);
+    prev = db.lastReportedTotal(task.id, model);
+    credit = prev ? 0 : db.migratedCredit(task.id, session);
+    const from = cut || (session !== null && prev?.session === session) ? saved?.(task) : undefined;
+    if (from) {
+      const of = from.find((u) => (u.model ?? null) === model);
+      const start = of ? { session, inputTokens: of.inputTokens, outputTokens: of.outputTokens, cacheReadTokens: of.cacheReadTokens, cacheWriteTokens: of.cacheWriteTokens, costUsd: of.costUsd ?? 0 } : null;
+      if (cut || TOKEN_KEYS.some((k) => (start?.[k] ?? 0) < (prev?.[k] ?? 0))) {
+        prev = start;
+        credit = 0;
+      } else if (prev && of?.costUsd !== undefined && of.costUsd < prev.costUsd) {
+        // below by rounding only: from the row's cost, `usageSince` would read a total that went down
+        prev = { ...prev, costUsd: of.costUsd };
+      }
+    }
   }
   const turn = usageSince(prev, ev, session, credit);
-  if (!turn) return false;
-  db.insertLedger(ledgerRowFor(pricing, readModel, task, turn.usage, ts, { session, login }), turn.total);
-  return true;
+  if (turn) db.insertLedger(ledgerRowFor(pricing, readModel, task, turn.usage, ts, { session, login }), turn.total);
+  // after the write: a report whose row failed is in the next one's difference
+  running.last.set(model, { session, inputTokens: ev.inputTokens, outputTokens: ev.outputTokens, cacheReadTokens: ev.cacheReadTokens, cacheWriteTokens: ev.cacheWriteTokens, costUsd: ev.costUsd ?? 0 });
+  return turn !== null;
 }
 
 /**

@@ -9,6 +9,7 @@ import type { ArtifactFence, ArtifactStore } from "../artifacts.ts";
 import { Db } from "../db.ts";
 import { readBuiltinModel, type ModelReader } from "../model-id.ts";
 import { MAX_STOP_RESUMES } from "../interrupted.ts";
+import type { RunningTotals } from "../usage-log.ts";
 import { FenceReader, StopFenceReader } from "../stops.ts";
 import { foreignWorkspaceOf, RunnerConfigUnconfirmed, runnerConfigOf } from "../runner-config.ts";
 
@@ -89,8 +90,8 @@ export interface LiveSession {
   turnDiskStop?: { id: string; evidence: string };
   /** The last quota report of the turn in flight — the runner's own view of the window that stopped it. */
   turnQuota?: Extract<AgentEvent, { t: "quota" }>;
-  /** What `savedTotal` gave, read once per process: where this process's running total started. */
-  startTotal?: { usage: SavedTotal["usage"] | undefined };
+  /** This process's cumulative usage reports, and what `savedTotal` gave for its first (`bookRunningTotal`). */
+  running?: RunningTotals;
   /** The turn in flight asked the person through the runner's question tool: its ok end leaves the Task 要対応. */
   turnQuestion?: boolean;
   /** The runner asked a question since the last reply was sent; unlike turnQuestion it outlives the turn's end. */
@@ -201,7 +202,7 @@ export interface TaskManagerOptions {
   pricing?: () => PricingTable;
   /** The login the Task's runner is on now (where the bill of its usage goes); undefined = not known, the price table's `billing` decides. */
   loginKind?: (task: Task) => LoginKind | undefined;
-  /** The running total the runner last saved in the record of the Task's session (`savedTotalOf`): where the first report after a cut turn grows from. */
+  /** The running total the runner last saved in the record of the Task's session (`savedTotalOf`): where a process's first report may grow from (`bookRunningTotal`). */
   savedTotal?: (task: Task) => SavedTotal["usage"] | undefined;
   /** Saved Amazon Bedrock region of the runner; undefined = the runner's own login. Not for cloud runs. */
   bedrock?: (task: Task) => { region: string } | undefined;

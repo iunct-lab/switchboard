@@ -2,7 +2,7 @@ import { BacklogRepositoryKey, type BacklogIssueData, type BacklogSource } from 
 import { heldParentRefusal } from "./backlog-worker.ts";
 import { z } from "zod";
 import { findSecrets, hostAws } from "../../../ops-kit/src/secrets.ts";
-import { ANSWER_HEADING, HOLD_HEADING, PROCEED_CONFIRMED, PROCEED_OVERTURNED } from "./backlog-comments.ts";
+import { ANSWER_HEADING, HOLD_HEADING, PROCEED_CONFIRMED, PROCEED_OVERTURNED, WITHDRAWAL_HEADING } from "./backlog-comments.ts";
 import { confirmationsOf, criteria } from "./backlog-item.ts";
 import type { BacklogLocalEntry, BacklogOperation, Db } from "./db.ts";
 import { isMachineName } from "./machine.ts";
@@ -115,8 +115,8 @@ const Operation = z.object({
 });
 const EnvelopeShape = z.object({ kind: z.literal("backlog-operation"), machine: z.string(), first: z.boolean(), op: Operation });
 
-/** Lines only the person's own answer on the instance, or the merge gate's marks, begin with: an edit from a work machine never carries one. */
-const OWNER_LINES = [ANSWER_HEADING, HOLD_HEADING, PROCEED_CONFIRMED, PROCEED_OVERTURNED, "[merge-answer]", "[recheck]", "[local-ci]", "[tag-ci]"];
+/** Lines only the person's own answer on the instance, what ends a question, or the merge gate's marks, begin with: an edit from a work machine never carries one. */
+const OWNER_LINES = [ANSWER_HEADING, WITHDRAWAL_HEADING, HOLD_HEADING, PROCEED_CONFIRMED, PROCEED_OVERTURNED, "[merge-answer]", "[recheck]", "[local-ci]", "[tag-ci]"];
 const ownerLine = (text: string) => OWNER_LINES.find((h) => text.split("\n").some((l) => l.trimStart().startsWith(h))) ?? null;
 
 type CheckedOperation = Pick<BacklogOperation, "id" | "service" | "host" | "repository" | "issue" | "targetKind" | "target" | "kind" | "field" | "payload" | "base" | "createdAt" | "updatedAt">;

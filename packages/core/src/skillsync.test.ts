@@ -908,7 +908,12 @@ describe("the kit's skills as a Task reads them", () => {
     // Raised to 210_950 (+350 bytes over 210_600; the copy measures 210,933): request-to-backlog's scope of what it tidies has the rule that a request
     // to catch failures of any shape is not narrowed to the one shape observed.
     // Lowered to 177_950 (the copy measures 177,906): two skills the flow does not go through became samples, placed only where added.
-    expect(bytes).toBeLessThanOrEqual(177_950);
+    // Raised to 180_500 (+2,550 bytes over 177_950; the copy measured 177,906 before and 180,488 after): issue-workflow has one paragraph on
+    // a line that counts records (read its rows before filing) and, in the checking paragraph, what an obvious counting error is and that
+    // it is corrected without asking; neither can sit behind a condition, and both were already written as short as they read.
+    // Raised to 180_850 (+350 bytes over 180_500; the copy measures 180,810): issue-workflow says how a question that needs no answer any more
+    // is taken back (the heading, the mark that names it, the label); a line that repeated another rule of the same skill came out for it.
+    expect(bytes).toBeLessThanOrEqual(180_850);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

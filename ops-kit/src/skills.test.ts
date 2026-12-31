@@ -1,4 +1,4 @@
-// test-reads: ops-kit/bin/ ops-kit/skills/ ops-kit/skill-samples/ ops-kit/processes/ ops-kit/template/ ops-kit/src/cli.ts ops-kit/src/idle-run.ts docs/design/skill-sync.md .claude/skills/repo-rules/testing.md .github/ISSUE_TEMPLATE/task.yml .github/ISSUE_TEMPLATE/pbi.yml
+// test-reads: ops-kit/bin/ ops-kit/skills/ ops-kit/skill-samples/ ops-kit/processes/ ops-kit/template/ ops-kit/template-actions/ ops-kit/src/cli.ts ops-kit/src/idle-run.ts docs/design/skill-sync.md .claude/skills/repo-rules/testing.md .github/ISSUE_TEMPLATE/task.yml .github/ISSUE_TEMPLATE/pbi.yml
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { type Dirent, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -671,7 +671,8 @@ test("skills: the backlog is read and written only through ops-kit backlog", () 
   const kit = join(import.meta.dir, "..");
   const files = [
     ...[...shipped.keys()].map((name) => relative(join(import.meta.dir, ".."), skillPath(name))),
-    ...(readdirSync(join(kit, "template"), { recursive: true, withFileTypes: true }) as Dirent[])
+    ...["template", "template-actions"]
+      .flatMap((dir) => readdirSync(join(kit, dir), { recursive: true, withFileTypes: true }) as Dirent[])
       .filter((entry) => entry.isFile())
       .map((entry) => relative(kit, join(entry.parentPath, entry.name))),
   ];
@@ -827,7 +828,7 @@ test("skills: a provisional pass value is defined once, in issue-workflow, with 
     "「狙いは届いている」（行が狙った原因は減り、未達の分はその外）、「直しが残る」（どちらでもなく、入れた変更が効いていないか漏れがある）",
     "直す Task を切るのは直しが残るときだけ",
     "分析を添えた `## 判断待ち`（選択肢「直す」「条件を直す」「効果を認めて閉じる」、`**進め方**: 止めて待つ`、ラベル `needs-decision`）を PBI に出し",
-    "値と数え方を変えるのは回答の後だけ",
+    "合格の値・行の狙いを変えるのと、どちらの読みも成り立つ数え方を変えるのは回答の後だけ",
     "聞き直さずに回答のとおりにする: 「直す」は直す Task を切り（閉じる前の確認が起票した Task があればそれを進め）、Status を `In progress` にする",
     "「条件を直す」は行の値か数え方を直し、直した行で確かめ直す",
     "「効果を認めて閉じる」は、行の `（マージの後: …）` を外して `（利用者確認: 回答で確かめる #<この PBI> — 効果を認めて閉じる）` を付け",
@@ -843,6 +844,39 @@ test("skills: a provisional pass value is defined once, in issue-workflow, with 
   // the public copy has the kit's own Issue forms, so the repository's is checked only where it exists
   const repoPbi = join(kitRoot, "../.github/ISSUE_TEMPLATE/pbi.yml");
   if (existsSync(repoPbi)) expect(readFileSync(repoPbi, "utf8")).toContain(pointer);
+});
+
+test("skills: a line that counts records is read row by row at filing and at checking, and an obvious counting error is corrected without asking", () => {
+  const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
+  const definition = "記録を数えて効果を見る行（件数・回数・率。合格の値が仮かどうかによらない）";
+  expect(readdirSync(skills).filter((name) => read(name).includes(definition))).toEqual(["issue-workflow"]);
+  const lines = read("issue-workflow").split("\n");
+  const at = (title: string) => lines.findIndex((line) => line.startsWith(title));
+  const counted = at("**記録を数える行**");
+  // next to the provisional value, which the other skills and the forms already point to
+  expect(counted).toBe(at("**仮の値**") + 2);
+  for (const sentence of [
+    definition,
+    "起票の前に検証のコマンドを変更前の同じ長さの期間に回し、数だけでなく出た行を読む（多ければ新しい順に 20 件）",
+    "(a) 変更が効けば変わるものだけが入っている",
+    "(b) 期間の前に起きたものが再記録などで入っていない（同じものは最初に起きた時刻で数える）",
+    "(c) 背景の前提が出た行と合う",
+    "変更が入っていても同じに起きるものは外す",
+    "違えば数え方か背景を直してから起票する",
+    "ほかに直すのは、行の文が数えると言うのにコマンドが拾わないものが記録にあるときだけで、どれも無ければ数え方は変えない",
+    "今の状態を保つことを求める条件（「下回らない」「増えない」。変更前から満たしていてよい）は、この段落では直さない",
+    "読んだ件数と外したものを書く",
+    "変更前の記録が無い行は、無いことを書き、確かめるときに出た行を読む",
+  ]) expect(lines[counted]).toContain(sentence);
+  const unmet = lines[at("**確認中の行を確かめる者と、満たさなかったとき**")] ?? "";
+  for (const sentence of [
+    "記録を数える行は、合格でも未達でも、合否を決める前に出た行を読む",
+    "`明らかな誤り` は、期間の前に起きたものを数えている / 行の文か PBI（背景・スコープ外・守れる範囲）が対象でないと言うものを数えている / コマンドが行の文と違うものを数えている、のどれかで、合格の値と行の狙いを変えずに直せるもの",
+    "利用者に聞かずに数え方を直し、直す前と後の数え方それぞれの変更前・変更後の数（4 つ）を決定ログに書き、直した行で確かめ直し、`## 確認の結果` と Task の報告で知らせる",
+    "3 つのどれとも言い切れない直し（どちらの読みも成り立つ数え方）と、合格の値か行の狙いを変えないとできない直しは、合格でも未達でも、合格の値が仮でなくても、`- [x]` にせず直す Task も切らずに、下と同じ `## 判断待ち` で聞く",
+    "直した行がまだ未達なら",
+  ]) expect(unmet).toContain(sentence);
+  expect(read("issue-workflow")).not.toContain("値と数え方を変えるのは回答の後だけ");
 });
 
 test("skills: task-to-pr: an added test is seen red by breaking the implementation once, and the PR names the break", () => {

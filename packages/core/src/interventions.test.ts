@@ -503,6 +503,14 @@ describe("questions", () => {
     expect(r).toEqual({ stopped: 0, proceeded: 2, overturned: 1, medianAnswerMs: 10 * MIN });
   });
 
+  test("a withdrawn ask is counted as asked, but waits for no answer: no later answer adds its time or overturns it", () => {
+    const Q1 = NOW - 3 * DAY;
+    const Q2 = Q1 + 10 * MIN;
+    const take = (t: number) => `## 判断待ちの取り下げ\n不要 — 問い ${at(t)}`;
+    expect(questionCounts(repo([GO, Q1], [take(Q1), Q1 + MIN], [OVERTURN, Q1 + 30 * MIN]), FROM, NOW)).toEqual({ stopped: 0, proceeded: 1, overturned: 0, medianAnswerMs: null });
+    expect(questionCounts(repo([GO, Q1], [WAIT, Q2], [take(Q1), Q2 + MIN], [ANSWER, Q2 + 20 * MIN]), FROM, NOW)).toEqual({ stopped: 1, proceeded: 1, overturned: 0, medianAnswerMs: 20 * MIN });
+  });
+
   test("an ask the daemon sent again within the duplicate span counts once", () => {
     const r = questionCounts(repo([`${WAIT}\n\n<!-- switchboard-op:a1 -->`, NOW - DAY], [`${WAIT}\n\n<!-- switchboard-op:b2 -->`, NOW - DAY + MIN], [ANSWER, NOW - DAY + 5 * MIN]), FROM, NOW);
     expect(r).toEqual({ stopped: 1, proceeded: 0, overturned: 0, medianAnswerMs: 5 * MIN });

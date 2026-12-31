@@ -58,10 +58,10 @@ export interface PatrolAnswer {
   proposals: ConductOp[];
 }
 
-/** An answer to a question, a way of telling and anything with a permission sentence in it are no proposals. */
+/** An answer to a question or its buttons, a way of telling and anything with a permission sentence in it are no proposals. */
 const proposal = (value: unknown): ConductOp[] => {
   const r = ConductOp.safeParse(value);
-  return r.success && r.data.op !== "answer" && r.data.op !== "notify" && !holdsGrant(r.data.text) ? [r.data] : [];
+  return r.success && r.data.op !== "answer" && r.data.op !== "notify" && r.data.op !== "show" && !holdsGrant(r.data.text) ? [r.data] : [];
 };
 
 /** The first JSON object with a `say` in the answer. Throws when there is none. */

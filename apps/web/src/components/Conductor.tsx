@@ -12,6 +12,7 @@ import { jstDateTime, jstTime } from "../time.ts";
 import { AttachButton, AttachmentBar, AttachmentGallery, useAttachments, useDropZone } from "./Attachments.tsx";
 import { IssueLink } from "./BacklogOwner.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { ConductorAsks, type AskCards } from "./ConductorAsks.tsx";
 import { ConductorPatrol } from "./ConductorPatrol.tsx";
 import { ConductorReports } from "./ConductorReports.tsx";
 import { ConductorReturn } from "./ConductorReturn.tsx";
@@ -322,7 +323,7 @@ export function Conductor(props: Props) {
         )}
         {taskId && !detail && <div className="muted">{t(home.loading)}</div>}
         {rows.map((r) => (
-          <Row key={r.key} unreadRef={unreadLine} row={r} partial={r.key === writing} asks={props.asks} workspaces={props.workspaces} tasks={props.tasks} onError={props.onError} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} onFollowUp={(row) => box.current?.followUp(row)} />
+          <Row key={r.key} unreadRef={unreadLine} row={r} partial={r.key === writing} asks={props.asks} workspaces={props.workspaces} tasks={props.tasks} onError={props.onError} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} onFollowUp={(row) => box.current?.followUp(row)} cards={props.asks && { asks: props.asks, approvals: props.approvals, tasks: props.tasks, workspaces: props.workspaces, stopMarks: props.stopMarks, onAnswer: props.onAnswer, onApprovalAnswered: props.onApprovalAnswered, onOpenTask: props.onOpenTask, onOpenAsks: props.onOpenAsks, onError: props.onError }} />
         ))}
         {state && (
           <div className="hint" role="status">
@@ -350,7 +351,7 @@ export function Conductor(props: Props) {
   );
 }
 
-function Row(props: { unreadRef: Ref<HTMLDivElement>; row: ConductorRow; partial: boolean; asks: Ask[] | null; workspaces: Workspace[]; tasks: TaskSummary[]; onError: (msg: string) => void; onOpenTask: (id: string) => void; onOpenAsks: () => void; onFollowUp: (row: ReturnRow) => void }) {
+function Row(props: { unreadRef: Ref<HTMLDivElement>; row: ConductorRow; partial: boolean; asks: Ask[] | null; workspaces: Workspace[]; tasks: TaskSummary[]; onError: (msg: string) => void; onOpenTask: (id: string) => void; onOpenAsks: () => void; onFollowUp: (row: ReturnRow) => void; cards: AskCards | null }) {
   const r = props.row;
   const [view] = useMdView();
   const at = r.kind !== "unread" && r.at !== undefined && (
@@ -373,7 +374,12 @@ function Row(props: { unreadRef: Ref<HTMLDivElement>; row: ConductorRow; partial
         </div>
       );
     case "result":
-      return <Result row={r} onError={props.onError} asks={props.asks} workspaces={props.workspaces} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} />;
+      return (
+        <>
+          <Result row={r} onError={props.onError} asks={props.asks} workspaces={props.workspaces} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} />
+          {r.shows && props.cards && <ConductorAsks shows={r.shows} {...props.cards} />}
+        </>
+      );
     case "reports":
       return <ConductorReports row={r} onError={props.onError} onOpenTask={props.onOpenTask} />;
     case "return":

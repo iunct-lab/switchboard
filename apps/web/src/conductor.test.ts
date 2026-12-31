@@ -8,7 +8,8 @@ import { ConductorPatrol } from "./components/ConductorPatrol.tsx";
 import { ConductorReports } from "./components/ConductorReports.tsx";
 import { ConductorReturn } from "./components/ConductorReturn.tsx";
 import { NeedsRow } from "./components/NeedsList.tsx";
-import { conductorRows, conversationAsks, conversationMarkdown, countArrived, readCount, unreadFrom, followUpText, hideConductFences, partedByPerson, proposalTarget, resultLinks, rowText, turnState, type PatrolRow, type Report, type ReportsRow, type ResultRow, type ReturnRow } from "./conductor.ts";
+import { GATE_PREFIX } from "../../../packages/core/src/asks-gate.ts";
+import { pickOptions, shownState, conductorRows, conversationAsks, conversationMarkdown, countArrived, readCount, unreadFrom, followUpText, hideConductFences, partedByPerson, proposalTarget, resultLinks, rowText, turnState, type PatrolRow, type Report, type ReportsRow, type ResultRow, type ReturnRow } from "./conductor.ts";
 
 beforeAll(() => {
   Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
@@ -374,4 +375,57 @@ test("a patrol is copied with its proposals' places and whole texts", () => {
   const unlisted = rowText(rows[0]!, { workspaces: [], tasks: [] });
   expect(unlisted).toContain("task_a1");
   expect(unlisted).not.toContain("見つからない");
+});
+
+const askable = (over: Partial<Ask>): Ask => mk({ answers: ["choice", "text"], choices: ["A: 置き換える — 影響: 移行が要る", "B: 並べる"], recommendation: { choice: "A", why: "戻せる" }, ...over });
+
+test("one press confirms only the questions that permit nothing and take a choice or a recommendation", () => {
+  expect(pickOptions(askable({}))!.map((o) => [o.head, o.sub, o.recommended, o.answer])).toEqual([
+    ["A: 置き換える", "影響: 移行が要る", true, { kind: "choice", choice: "A: 置き換える — 影響: 移行が要る" }],
+    ["B: 並べる", null, false, { kind: "choice", choice: "B: 並べる" }],
+  ]);
+  // one the work went on from: the recommended choice is its confirmation
+  expect(pickOptions(askable({ proceeding: true, answers: ["confirm", "choice", "text"] }))!.map((o) => o.answer)).toEqual([{ kind: "confirm", ok: true }, { kind: "choice", choice: "B: 並べる" }]);
+  const not: Array<Partial<Ask>> = [
+    { kind: "approval", answers: ["allow", "deny"] },
+    { grant: "PR #1 をマージしてよい", answers: ["grant", "choice"] },
+    { grants: [null, "PR #1 をマージしてよい"] },
+    { choices: ["A: 進める — 許可: PR #1 をマージしてよい", "B: 待つ"] },
+    { id: "config:ws_1:3" },
+    { id: `${GATE_PREFIX}ws_1:7` },
+    // the daemon reads a permission from these words too, or the person has to see which PR they speak of
+    { choices: ["A: 今すぐ入れる。PR #12 を判定の外でマージしてよい", "B: 待つ"] },
+    { choices: ["A: 変更 L3 をマージしてよい", "B: 待つ"] },
+    { choices: ["A: PR #12 を入れる", "B: 待つ"] },
+    { recommendation: { choice: "PR #12 をマージしてよい", why: "x" }, proceeding: true, answers: ["confirm", "text"], choices: [] },
+    { grantHeads: [{ repo: "acme/app", pr: 12, head: null }] },
+    { blockers: [{ kind: "runner", detail: "拒んだ" }] as Ask["blockers"] },
+    // its own card says what an answer does not take away
+    { blockers: [{ kind: "depends", detail: "PR を待つ" }] as Ask["blockers"] },
+    // words alone, and a person's own check
+    { kind: "stop", answers: ["text"], choices: [] },
+    { kind: "confirmation", answers: ["confirm", "text"], choices: [] },
+    { kind: "check", answers: ["questions"] },
+    { kind: "wait", answers: ["choice"] },
+  ];
+  for (const over of not) expect([over, pickOptions(askable(over))]).toEqual([over, null]);
+});
+
+test("a shown question is drawn as it is now: chosen by the person's words, on its own card, or answered", () => {
+  const open = askable({ id: "a" });
+  expect(shownState({ askId: "a", choice: "B: 並べる" }, [open])).toMatchObject({ state: "pick", said: "B: 並べる" });
+  // nothing is chosen for the person without their words, and none the question no longer has
+  expect(shownState({ askId: "a" }, [open])).toMatchObject({ state: "pick", said: null });
+  expect(shownState({ askId: "a", choice: "C: 消えた" }, [open])).toMatchObject({ state: "pick", said: null });
+  expect(shownState({ askId: "a" }, [askable({ id: "a", grants: ["x", null] })])).toMatchObject({ state: "card" });
+  expect(shownState({ askId: "a" }, [askable({ id: "a", state: "answered" })])).toMatchObject({ state: "done" });
+  expect(shownState({ askId: "a" }, [])).toEqual({ state: "done", ask: null });
+  expect(shownState({ askId: "a" }, [askable({ id: "a", deferred: "blocked" })])).toMatchObject({ state: "later" });
+});
+
+test("the questions of results in a row are drawn together under the last, and one named again only further down", () => {
+  const result = (shows: Array<{ askId: string; choice?: string }>): AgentEvent => ({ t: "conduct.result", op: "show", ok: true, text: "出しました", shows });
+  const shows = (events: EventEnvelope[]) => conductorRows(events).flatMap((r) => (r.kind === "result" ? [r.shows ?? []] : []));
+  expect(shows(log(result([{ askId: "a", choice: "A" }]), result([{ askId: "b" }]), result([{ askId: "a" }])))).toEqual([[], [], [{ askId: "a", choice: "A" }, { askId: "b" }]]);
+  expect(shows(log(result([{ askId: "a" }, { askId: "b" }]), said("user", "もう一度"), result([{ askId: "a" }])))).toEqual([[{ askId: "b" }], [{ askId: "a" }]]);
 });
