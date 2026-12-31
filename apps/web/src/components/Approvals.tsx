@@ -140,8 +140,9 @@ function GrantHeadLines(props: { heads: Ask["grantHeads"] }) {
  * and free text when the question takes it (a confirmation's 違う with its reason). Every button is off while one is
  * being sent, so a second tap sends nothing. A grant is on a line of its own. Also the Task screen's (TaskView).
  * A question tool's questions are answered together by QuestionFields, with no free-text box of the card's own.
+ * `noText` = buttons only (the Task screen's box under the conversation).
  */
-export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => void; compact?: boolean }) {
+export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => void; compact?: boolean; noText?: boolean }) {
   const { ask: x, busy } = props;
   // a grant the check folded in is shown and pressed here too: the options' answer is sent with it as the grant seen
   const grants = x.answers.includes("questions") ? answerButtons(x).filter((b) => b.answer.kind === "grant") : [];
@@ -176,8 +177,8 @@ export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAn
   return <AnswerButtons {...props} from={from} />;
 }
 
-function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => void; compact?: boolean; from: string | null }) {
-  const { ask: x, busy, compact, from } = props;
+function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => void; compact?: boolean; noText?: boolean; from: string | null }) {
+  const { ask: x, busy, compact, noText, from } = props;
   const [text, setText] = useState("");
   // compact (Home's row): no 「次回も使う」 form (nor its note), and no line under 保留's button
   const [form, setForm] = useState<PolicyForm | null>(() => (compact ? null : initialPolicyForm(x)));
@@ -231,7 +232,7 @@ function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer
       {/* a reply and a grant both go to the Task: said right above its box */}
       {reply && <div className="hint ask-reply-target">{replyTarget(x)}</div>}
       {toTask && <ReplyGrantHeads state={grant} />}
-      {(takesText || confirm) && (
+      {(takesText || confirm) && !noText && (
         <div className="ask-text">
           <textarea value={text} placeholder={confirm ? t(m.reasonPlaceholder) : t(m.textPlaceholder)} onFocus={toTask ? () => setTouched(true) : undefined} onChange={(e) => setText(e.target.value)} disabled={busy} />
           <button disabled={busy || !text.trim()} onClick={() => answer(confirm ? { kind: "confirm", ok: false, text: text.trim() } : { kind: "text", text: text.trim() }, toTask ? grant.seen() : undefined)}>

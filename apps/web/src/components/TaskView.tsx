@@ -26,7 +26,7 @@ import { jstDateTime, jstTime } from "../time.ts";
 import { titleToSave } from "../taskTitle.ts";
 import { continuationPrompt, overBudget } from "../budgetChoice.ts";
 import { TaskAsks } from "./TaskAsks.tsx";
-import { UnrecordedAsks } from "./UnrecordedAsks.tsx";
+import { UnrecordedAsks, type TypedReply } from "./UnrecordedAsks.tsx";
 import { TaskNow } from "./TaskNow.tsx";
 import { firstTab } from "../taskNow.ts";
 import { Markdown, MdViewToggle } from "./Markdown.tsx";
@@ -131,6 +131,7 @@ export function TaskView(props: {
   const attach = useAttachments(props.onError);
   const drop = useDropZone((files) => void attach.add(files), props.onError);
   const [sending, setSending] = useState(false);
+  const typedReply = useRef<TypedReply>(null);
 
   // Follows the newest event, not the row count: an older page added above must not jump to the end
   const lastSeq = props.detail?.events.at(-1)?.seq;
@@ -193,8 +194,11 @@ export function TaskView(props: {
     journeyStart("send");
     sentAfter.current = Math.max(0, ...(props.detail?.events ?? []).map((e) => e.seq));
     setSending(true);
+    // a reply with files says more than a symbol; taken before the send, so it answers only what was on screen then
+    const answeredBy = attach.items.length ? undefined : typedReply.current?.capture();
     try {
       await props.onSend(body, attach.ids.length ? attach.ids : undefined, grant.seen());
+      answeredBy?.(body);
       grant.sent();
       setText("");
       attach.clear();
@@ -531,7 +535,7 @@ export function TaskView(props: {
       {!cloud && <DeviceAuth auth={props.deviceAuth} onError={props.onError} />}
       {!cloud && <TaskAsks task={props.task} saidState={saidState} stops={props.detail?.stopSummary ?? []} pick={taskAsks} hidden={tab === "now"} onError={props.onError} onChoices={setTaskChoices} />}
       {/* a Task that ran on another machine is read only here */}
-      {!cloud && readOnly === null && <UnrecordedAsks asks={props.asks} reread={props.onAsksChanged} task={props.task} items={transcript.items} fromStart={firstSeq <= 1 || firstSeq === olderEndAt} hidden={tab === "now"} onError={props.onError} />}
+      {!cloud && readOnly === null && <UnrecordedAsks ref={typedReply} asks={props.asks} reread={props.onAsksChanged} task={props.task} items={transcript.items} fromStart={firstSeq <= 1 || firstSeq === olderEndAt} hidden={tab === "now"} onError={props.onError} />}
       {/* onSend shows its own error, so the buttons do not show it a second time */}
       {!cloud && <PresetReplies taskId={props.task.id} replies={repliesFor(props.task.status, props.stopMark, taskChoices ?? true)} onSend={(text, seenHeads) => props.onSend(text, undefined, seenHeads).catch((e) => { if (grantHeadsChanged(e)) throw e; })} onError={props.onError} />}
       {/* on 「いま」 an approval is answered with the 判断待ち screen's card there, not with a second control */}
