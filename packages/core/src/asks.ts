@@ -4,6 +4,7 @@ import { findGrantSentences } from "./merge-grants.ts";
 import { overWaits, personWait, taskLane, waitHeld } from "@switchboard/protocol";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 import { ASK_HISTORY_MS, PROCEED_CONFIRMED } from "./backlog-comments.ts";
+import { askNumbers, holdsOf } from "./asks-holds.ts";
 import { answeredByRejection, confirmationAsks } from "./asks-rejected.ts";
 import { isAnswered, isUnblocked, priorityRank } from "./backlog-pick.ts";
 import type { GhRunner } from "./backlog-gh.ts";
@@ -382,14 +383,14 @@ const withPolicy = (a: Ask, subject: PolicySubject | null, confirmHit: ApprovalR
 
 /** The answer fields of a built question: what it takes, and nothing in the way or going on yet. */
 const noPolicy: AskPolicy = { scopes: [], note: null, defaults: null, applied: null, previous: null };
-export const unanswered = { questions: [] as AskQuestion[], grants: [] as Array<string | null>, grantHeads: [] as Ask["grantHeads"], grant: null, answers: [] as AskAnswerKind[], deferred: null as Ask["deferred"], tier: null as Ask["tier"], rejected: null as Ask["rejected"], mockups: [] as Artifact[], place: null, blockers: [] as AskBlocker[], resume: null, subject: null, policy: noPolicy, unblocks: [] as Ask["unblocks"], waiting: [] as Ask["waiting"], priority: null, lastReply: null, holders: [] as Ask["holders"], stall: null, background: null as Ask["background"] };
+export const unanswered = { questions: [] as AskQuestion[], grants: [] as Array<string | null>, grantHeads: [] as Ask["grantHeads"], grant: null, answers: [] as AskAnswerKind[], deferred: null as Ask["deferred"], tier: null as Ask["tier"], rejected: null as Ask["rejected"], mockups: [] as Artifact[], place: null, blockers: [] as AskBlocker[], resume: null, subject: null, policy: noPolicy, unblocks: [] as Ask["unblocks"], waiting: [] as Ask["waiting"], holds: [] as Ask["holds"], priority: null, lastReply: null, holders: [] as Ask["holders"], stall: null, background: null as Ask["background"] };
 /** Fills `answers` once the rest is known. */
 const withAnswers = (a: Ask): Ask => ({ ...a, answers: answersOf(a) });
 
 const issueUrl = (i: BacklogItem, n: number) => i.url.replace(/\d+$/, String(n));
 
 /** The fields every question of a backlog item shares. */
-const base = (i: BacklogItem): Pick<Ask, "workspace" | "pbi" | "issue" | "task" | "choices" | "questions" | "grants" | "grantHeads" | "grant" | "recommendation" | "conditions" | "answers" | "deferred" | "tier" | "rejected" | "mockups" | "place" | "blockers" | "resume" | "subject" | "policy" | "unblocks" | "waiting" | "priority" | "lastReply" | "holders" | "stall" | "background"> => ({
+const base = (i: BacklogItem): Pick<Ask, "workspace" | "pbi" | "issue" | "task" | "choices" | "questions" | "grants" | "grantHeads" | "grant" | "recommendation" | "conditions" | "answers" | "deferred" | "tier" | "rejected" | "mockups" | "place" | "blockers" | "resume" | "subject" | "policy" | "unblocks" | "waiting" | "holds" | "priority" | "lastReply" | "holders" | "stall" | "background"> => ({
   ...unanswered,
   workspace: { id: i.workspaceId, name: i.workspaceName },
   pbi: { number: i.number, title: i.title, url: i.url },
@@ -1013,8 +1014,6 @@ export function dedupeAsks(asks: Ask[]): Ask[] {
 }
 
 /** The numbers a question is about: its PBI, the Issue it is asked on, and its stage Task's Issue. */
-const askNumbers = (a: Ask) => new Set([a.pbi?.number, a.issue?.number, stageIssue(a)].filter((n): n is number => typeof n === "number"));
-
 /** The order of the tiers among the person's questions; one with no tier is as one answerable now. */
 const TIER_ORDER: Record<NonNullable<Ask["tier"]>, number> = { now: 0, hands: 1, none: 2 };
 
@@ -1023,7 +1022,7 @@ const TIER_ORDER: Record<NonNullable<Ask["tier"]>, number> = { now: 0, hands: 1,
  * question's numbers (directly; Issues and PRs share numbers, so only the number is compared). They are `unblocks` when
  * the answer closes the question's PBI — the confirmation line `pbiProgress` names (`progress.closesOnAnswer`), the only
  * answer that meets a prerequisite — and `waiting` otherwise: they wait for the PBI to be done, not for this answer.
- * `priority` = the Priority of the question's item. The person's questions (open, or held) are ordered by their tier
+ * `holds` = those of the two that go on with no hand of the person (`holdsOf`). `priority` = the Priority of the question's item. The person's questions (open, or held) are ordered by their tier
  * (`now`, `hands`, `none`), then by how many an
  * answer lets go on (`unblocks`; `waiting` is not counted), then Priority (P0 first, unset last), then newest; the other
  * groups keep `dedupeAsks`' order.
@@ -1041,7 +1040,8 @@ export function rankAsks(asks: Ask[], items: BacklogItem[]): Ask[] {
     const pbi = a.pbi ? items.find((i) => i.workspaceId === ws && i.number === a.pbi!.number) : undefined;
     const line = a.kind === "confirmation" ? Number(/:(\d+)$/.exec(a.id)?.[1]) : NaN;
     const closes = !!pbi && pbi.progress.closesOnAnswer === line && a.deferred !== "due";
-    return { ...a, unblocks: closes ? list : none, waiting: closes ? none : list, priority: own?.priority ?? null };
+    const named = { ...a, unblocks: closes ? list : none, waiting: closes ? none : list, priority: own?.priority ?? null };
+    return { ...named, holds: holdsOf(named, items) };
   });
   const person = ranked.filter((a) => groupOf(a) === 0).sort((a, b) => TIER_ORDER[a.tier ?? "now"] - TIER_ORDER[b.tier ?? "now"] || b.unblocks.length - a.unblocks.length || priorityRank(a.priority) - priorityRank(b.priority) || b.at - a.at);
   return [...person, ...ranked.filter((a) => groupOf(a) !== 0)];

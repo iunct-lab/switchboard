@@ -216,11 +216,17 @@ export const BacklogItem = z.object({
    */
   confirmations: z.array(z.object({ n: z.number(), text: z.string(), after: z.string().nullable() })),
   /**
-   * The confirmations the person answered "違う" to whose line of the body is still the unchecked one they answered, one per `n`
-   * (the newest such answer, with no 確認しました after it): waiting to be fixed. Absent = none. Read from the app's recorded
-   * answers, only for an in-progress PBI (`rejectionsOf` of `packages/core/src/asks-rejected.ts`).
+   * The unchecked user-check lines of a PBI's body, asked now or not (`confirmations` is empty while a Task is open): of
+   * each, the decisions it names, [] = none. A line whose decisions are all made is not here. Absent = none.
    */
-  rejected: z.array(z.object({ n: z.number(), text: z.string(), reason: z.string(), at: z.string() })).optional(),
+  userChecks: z.array(z.array(z.number())).optional(),
+  /**
+   * The confirmations the person answered "違う" to whose line of the body is still unchecked with the same condition, one per
+   * `n` (the newest such answer, with no 確認しました after it): waiting to be fixed, or, `reworded` (how to check it was
+   * rewritten since), only told when it is asked again. Absent = none. Read from the app's recorded answers, only for an
+   * in-progress PBI (`rejectionsOf` of `packages/core/src/asks-rejected.ts`).
+   */
+  rejected: z.array(z.object({ n: z.number(), text: z.string(), reason: z.string(), at: z.string(), reworded: z.boolean().optional() })).optional(),
   /**
    * The acceptance criteria that can only be checked after the merge: unchecked lines with `（マージの後: <kind>）`
    * (`POST_MERGE_KINDS`), numbered as `confirmations` are; `after` = the time of an 観測 line's `期日 … 以降`, null = none.

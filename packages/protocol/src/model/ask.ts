@@ -146,6 +146,11 @@ export const Ask = z.object({
   unblocks: z.array(z.object({ number: z.number(), title: z.string(), url: z.string() })),
   /** The same PBIs for a question whose answer does not close its PBI: they wait for the PBI to be done, not for this answer. Empty when `unblocks` has them. */
   waiting: z.array(z.object({ number: z.number(), title: z.string(), url: z.string() })),
+  /**
+   * The PBIs of `unblocks` and `waiting` that go on with no hand of the person once what the question asks is done: no
+   * user check of theirs is left, none is on hold, asks for a decision or waits for a reply or for another recommendation to be confirmed, and nothing else they wait for is unmet.
+   */
+  holds: z.array(z.object({ number: z.number(), title: z.string(), url: z.string() })).default([]),
   /** The Project Priority of the question's PBI; null = unset or not found. */
   priority: z.string().nullable(),
   /** The last reply (the last `session.end`'s summary, up to 2000 characters) of the Task of a stop a person has to answer and has not; shown as it is, never read for questions. null for the other questions. */

@@ -3,6 +3,9 @@
  * as. Nothing is read or written here.
  */
 import { ConductOp, MAX_NOTIFY_TEXT, myTurnAsks, type Ask, type ConductorSettings, type ConductorWatch, type NotifyRule, type NudgeKind, type Workspace } from "@switchboard/protocol";
+import { askNumbers, quietAsk } from "./asks-holds.ts";
+import { GATE_LINE } from "./backlog-pick.ts";
+import { askKind } from "./conductor-nudges.ts";
 import { askLines, clip, cutBytes, ruleLine, tierCounts, tierLine } from "./conductor-context.ts";
 import { jstDayStart } from "./db.ts";
 import { findGrantSentences, parseMergeGrants } from "./merge-grants.ts";
@@ -113,6 +116,7 @@ const INSTRUCTIONS = [
   "【指揮の見回り】あなたは Switchboard の指揮です。これは利用者の発言ではなく、アプリが時刻で始めた見回りです。道具は使わず、下の記録だけを読んで、JSON を 1 件だけ返します（前置き・コードブロックは書かない）。",
   '形: {"say": <利用者に向けた短い文。知らせることが無ければ null>, "proposals": [<次の一手の案。0〜3 件>]}',
   "- say には、何が起きたか・どれが急ぎか・次の一手の案を、急ぎの順に短く書きます。もう一度出した件は上に。あなたは何も操作していないので「した」とは書きません。利用者の言語で書きます。",
+  "- 手を動かすものは、止めている PBI が無ければ急ぎとして書きません。急ぎと書くときは、何を止めているかを番号で書きます。",
   "- 問いを書くときは、何の話か・選ぶと何が変わるか・推奨と理由を添えます。記録に無ければ、無いことを書き Task か Issue の番号を添えます。",
   '- 案の形: {"op":"stage","workspaceId":"<id>","issue":<番号>,"do":"advance|check|close","text":"<頼みの文>"} / {"op":"request","workspaceId":"<id>","text":"<要望>"} / {"op":"start","workspaceId":"<id>","text":"<頼みの全文>"} / {"op":"send","taskId":"<id>","text":"<伝える文>"}。id は記録のものをそのまま写します。',
   "- 案は、利用者が頼むまで実行されません。問いへの回答と、許可（マージ・承認など）の文は書きません。",
@@ -126,6 +130,8 @@ const ROWS = 10;
 const CLIP = 300;
 const SHORTEST = 25;
 const WORKSPACES = 30;
+/** The heads of the queue's lines that say no more of an item than that the person's answer or check is waited for. */
+const ANSWER_LINES = ["まだ Ready でない", "返事待ち", "利用者確認だけ", "確認中", "前回から更新が無い", GATE_LINE];
 
 const lines = <T>(all: T[], max: number, line: (x: T) => string): string[] => [...all.slice(0, max).map(line), ...(all.length > max ? [`- ほか ${all.length - max} 件`] : [])];
 const section = (head: string, body: string[]): string[] => (body.length ? [head, ...body] : []);
@@ -135,17 +141,53 @@ const weight = (c: PatrolChange) => (c.kind !== "done" ? 0 : c.auto ? 2 : 1);
 /** At most `maxBytes` of UTF-8; what a small size cannot hold is cut from the end. */
 export function patrolPrompt({ morning, now, watch, changes, asks, workspaces, said, rules = [], maxBytes }: PatrolPromptInput): string {
   const mine = myTurnAsks(asks);
+  // only these are written out; a quiet one is counted, and named by the patrol it moved before
+  const rows = mine.filter((a) => !quietAsk(a));
+  const quiet = mine.filter(quietAsk);
+  const quietOf = (tier: Ask["tier"]) => quiet.filter((a) => a.tier === tier).length;
+  // a Task whose every stopped question is a quiet one is not named again as a stopped Task either
+  const stalls = mine.filter((a) => askKind(a) === "stalled");
+  const loud = new Set(stalls.filter((a) => !quietAsk(a)).map((a) => a.task?.id));
+  const unnamed = new Set(stalls.flatMap((a) => (quietAsk(a) && a.task && !loud.has(a.task.id) ? [a.task.id] : [])));
+  const stalled = watch.stalled.tasks.filter((t) => !unnamed.has(t.taskId));
+  const stalledCount = Math.max(stalled.length, watch.stalled.count - unnamed.size);
+  // nor is its PBI among the queue's items at rest for the person's answer alone, or as what another item there waits for
+  const numbersIn = (of: Ask[], id: string) => new Set(of.filter((a) => a.workspace?.id === id).flatMap((a) => [...askNumbers(a)]));
+  const atRest = (w: ConductorWatch["queue"]["workspaces"][number]) => {
+    const urged = numbersIn(rows, w.workspaceId);
+    const still = new Set([...numbersIn(quiet, w.workspaceId)].filter((x) => !urged.has(x)));
+    // of a line of what is waited for, only the quiet ones are taken out; it goes when none is left
+    const told = (line: string): string[] => {
+      const m = /^((?:待ち|前提): #\d+)（(.*)）$/.exec(line);
+      if (!m) return [line];
+      const left = m[2]!.split("・").filter((x) => !still.has(Number(/^(?:PR )?#(\d+)/.exec(x)?.[1])));
+      return left.length ? [`${m[1]}（${left.join("・")}）`] : [];
+    };
+    return w.stopped.items.flatMap((i) => {
+      const own = still.has(i.number);
+      const why = i.why.split(" / ").filter((line) => !own || !ANSWER_LINES.some((head) => line.startsWith(`${head}: `))).flatMap(told).join(" / ");
+      return why ? [{ ...i, why }] : [];
+    });
+  };
+  const quietById = new Map(quiet.map((a) => [a.id, a]));
   const nameOf = new Map(workspaces.map((w) => [w.id, w.name]));
   const sorted = [...changes].sort((a, b) => weight(a) - weight(b));
   const render = (n: number): string => {
     // a title stays readable however small the sentences get
     const short = Math.max(40, Math.ceil(n / 3));
     const where = (id: string | null) => clip((id && nameOf.get(id)) || "workspace なし", short);
-    const change = (c: PatrolChange) =>
-      `- ${KIND[c.kind]}${c.auto ? "（自動）" : ""}${c.done ? "（済み）" : ""} ${clip(c.title, short)}（${where(c.workspaceId)}${c.taskId ? `・${c.taskId}` : ""}）${c.reply ? `: ${clip(c.reply, n)}` : c.auto && c.kind === "done" ? "" : `: ${clip(c.detail, short)}`}`;
+    const head = (a: Ask) => clip(a.pbi ? `#${a.pbi.number} ${a.pbi.title}` : (a.task?.title ?? a.source.label), short);
+    const about = (a: Ask) => [tierLine(a), ...askLines(a, n, short)].map((l) => `  ${l}`);
+    const change = (c: PatrolChange): string => {
+      // the one time a quiet question is told, it is written as the others are
+      const a = c.askId === null ? undefined : quietById.get(c.askId);
+      const kind = `${KIND[c.kind]}${c.auto ? "（自動）" : ""}${c.done ? "（済み）" : ""}`;
+      if (a) return [`- ${kind} ${head(a)}${a.issue && a.issue.number !== a.pbi?.number ? `（Issue #${a.issue.number}）` : ""}（${where(c.workspaceId)}${c.taskId ? `・${c.taskId}` : ""}）`, ...about(a)].join("\n");
+      return `- ${kind} ${clip(c.title, short)}（${where(c.workspaceId)}${c.taskId ? `・${c.taskId}` : ""}）${c.reply ? `: ${clip(c.reply, n)}` : c.auto && c.kind === "done" ? "" : `: ${clip(c.detail, short)}`}`;
+    };
     const queue = watch.queue.workspaces.flatMap((w) => [
       `- ${w.workspaceId} ${clip(w.name, short)}: 進行中 ${w.running.count}${w.running.tasks.map((t) => ` #${t.number} ${t.action} ${t.taskId}`).slice(0, ROWS).join(",")} / 次 ${w.next ? `#${w.next.number} ${clip(w.next.title, short)}（${w.next.action}）` : "なし"} / 止まり ${w.stopped.count} / 利用者の番 ${w.asks}`,
-      ...lines(w.stopped.items, ROWS, (i) => `  - #${i.number} ${clip(i.title, short)}: ${clip(i.why, short)}`),
+      ...lines(atRest(w), ROWS, (i) => `  - #${i.number} ${clip(i.title, short)}: ${clip(i.why, short)}`),
     ]);
     return [
       ...INSTRUCTIONS,
@@ -154,14 +196,15 @@ export function patrolPrompt({ morning, now, watch, changes, asks, workspaces, s
       // ahead of the records: what a small size cuts is cut from the end
       ...section("利用者が決めた知らせ方（say と案はこれに合わせる。問いと許可は隠さない）:", rules.map((r) => ruleLine(r, MAX_NOTIFY_TEXT))),
       ...section("促したのに動きが無く、もう一度出した件:", lines(sorted.filter((c) => c.raises > 1), CHANGES, change)),
-      `利用者の番の問い: ${mine.length} 件${mine.length > ROWS ? `（下は先頭 ${ROWS} 件）` : ""}${tierCounts(mine)}`,
-      ...mine.slice(0, ROWS).map((a) => [`- ${a.workspace ? `[${clip(a.workspace.name, short)}] ` : ""}${clip(a.pbi ? `#${a.pbi.number} ${a.pbi.title}` : (a.task?.title ?? a.source.label), short)}${a.task ? `（${a.task.id}）` : ""}`, `  ${tierLine(a)}`, ...askLines(a, n, short).map((l) => `  ${l}`)].join("\n")),
+      `利用者の番の問い: ${mine.length} 件${rows.length > ROWS ? `（下は先頭 ${ROWS} 件）` : ""}${tierCounts(mine)}`,
+      ...rows.slice(0, ROWS).map((a) => [`- ${a.workspace ? `[${clip(a.workspace.name, short)}] ` : ""}${head(a)}${a.task ? `（${a.task.id}）` : ""}`, ...about(a)].join("\n")),
+      ...(quiet.length ? [`手を動かすもの: ${quietOf("hands")} 件・問いが見つからないもの: ${quietOf("none")} 件（急がない。新しく出たものは「動いたこと」にある）`] : []),
       ...section("前の見回りの後に動いたこと:", lines(sorted.filter((c) => c.raises === 1), CHANGES, change)),
       ...section("前の見回りで書いたこと:", said ? [clip(said, n * 2)] : []),
       `workspace: ${workspaces.length} 件`,
       ...lines(workspaces, WORKSPACES, (w) => `- ${w.id} ${clip(w.name, short)}`),
       ...section(`バックログのキュー${watch.queue.enabled ? "" : "（オフ）"}${watch.queue.stalledSince ? "（進んでいない）" : ""}:`, queue),
-      ...section(`止まったままの Task: ${watch.stalled.count} 件`, lines(watch.stalled.tasks, ROWS, (t) => `- ${t.taskId} ${clip(t.title, short)}: ${clip(t.detail, short)}`)),
+      ...section(`止まったままの Task: ${stalledCount} 件`, lines(stalled, ROWS, (t) => `- ${t.taskId} ${clip(t.title, short)}: ${clip(t.detail, short)}`)),
       ...section(`失敗している定期実行: ${watch.schedules.count} 件`, lines(watch.schedules.failed, ROWS, (s) => `- ${clip(s.title, short)}（${where(s.workspaceId)}・${s.streak} 回続き・${s.taskId}）: ${clip(s.why, short)}`)),
       ...section(`指揮から頼んだ仕事: ${watch.asked.count} 件`, lines(watch.asked.tasks, ROWS, (t) => `- ${t.taskId} ${clip(t.title, short)}（${t.ended ? "終了・" : ""}${t.status}）`)),
       ...section(`動いている Task: ${watch.working.count} 件`, lines(watch.working.tasks, ROWS, (t) => `- ${t.taskId} ${clip(t.title, short)}（${where(t.workspaceId)}・${t.status}）`)),

@@ -1,6 +1,8 @@
 import type { Ask, BacklogItem } from "@switchboard/protocol";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 import { ANSWER_HEADING, type Comment } from "./backlog-comments.ts";
+import { confirmHeadOf } from "./backlog-item.ts";
+import { fmtTime } from "./ratelimit.ts";
 
 const NOT_RIGHT = "」は違います: ";
 const CONFIRMED = "」を確認しました。";
@@ -30,8 +32,22 @@ function answerTo(rest: string, text: string): { reason: string | null } | null 
 }
 
 /**
- * The confirmations waiting to be fixed: per line `n`, the newest answer of `comments` (oldest first) when it is a "違う" given
- * to the words the line of `lines` (the unchecked confirmations of the body now) with that `n` still has.
+ * The same for a line whose way of checking was rewritten since (the condition before it is the same, `confirmHeadOf`). The
+ * old words are not known, so the answer is the first of the two sentences after the condition.
+ */
+function answerToReworded(rest: string, text: string): { reason: string | null } | null {
+  const head = confirmHeadOf(text);
+  if (!head || !rest.startsWith(head)) return null;
+  const no = rest.indexOf(NOT_RIGHT, head.length);
+  const yes = rest.indexOf(CONFIRMED, head.length);
+  if (no >= 0 && (yes < 0 || no < yes)) return { reason: rest.slice(no + NOT_RIGHT.length) };
+  return yes >= 0 ? { reason: null } : null;
+}
+
+/**
+ * The "違う" answers still told: per line `n`, the newest answer of `comments` (oldest first) when it is a "違う" given to the
+ * condition the line of `lines` (the unchecked confirmations of the body now) with that `n` still has. `reworded`: how to
+ * check it was rewritten since, so it no longer waits to be fixed (`pendingRejection`).
  */
 export function rejectionsOf(comments: Comment[], lines: Array<{ n: number; text: string }>): NonNullable<BacklogItem["rejected"]> {
   const newest = new Map<number, { rest: string; at: string }>();
@@ -41,15 +57,24 @@ export function rejectionsOf(comments: Comment[], lines: Array<{ n: number; text
   }
   return lines.flatMap((l) => {
     const r = newest.get(l.n);
-    const a = r ? answerTo(r.rest, l.text) : null;
-    return r && a && a.reason !== null ? [{ n: l.n, text: l.text, reason: a.reason, at: r.at }] : [];
+    if (!r) return [];
+    const same = answerTo(r.rest, l.text);
+    const a = same ?? answerToReworded(r.rest, l.text);
+    return a && a.reason !== null ? [{ n: l.n, text: l.text, reason: a.reason, at: r.at, ...(same ? {} : { reworded: true }) }] : [];
   });
 }
 
-/** The waiting "違う" of confirmation `n`, unless the PBI's Tasks all closed after it was sent (a Task that fixes it is done); a PBI with no Task yet still waits. */
+/** What a line asked again says above its question, of the "違う" `r` it was answered with before: the words are cut at 200 characters. */
+function askedAgain(r: { reason: string; at: string }, now: number): string {
+  const words = [...r.reason.replace(/\s+/g, " ").trim()];
+  const said = words.length > 200 ? `${words.slice(0, 200).join("")}…` : words.join("");
+  return `${fmtTime(Date.parse(r.at), now)} に「違う」と答えた条件です。直した後の聞き直しで、前の答えは記録されています。前の答え: ${said}`;
+}
+
+/** The waiting "違う" of confirmation `n`, unless its line was reworded or the PBI's Tasks all closed after it was sent (a Task that fixes it is done); a PBI with no Task yet still waits. */
 export function pendingRejection(item: Pick<BacklogItem, "rejected" | "tasks">, n: number): { reason: string; at: string } | null {
   const r = item.rejected?.find((x) => x.n === n);
-  if (!r) return null;
+  if (!r || r.reworded) return null;
   const t = item.tasks;
   const fixed = !!t && t.total > 0 && t.done === t.total && t.doneAt !== null && Date.parse(t.doneAt) > Date.parse(r.at);
   return fixed ? null : { reason: r.reason, at: r.at };
@@ -61,7 +86,7 @@ export const answeredByRejection = (item: Pick<BacklogItem, "rejected" | "answer
 
 /**
  * The questions of an item's confirmations: an open one per unchecked confirmation line, and a waiting "違う" as an answered one
- * (`rejected`, with how the work goes on) that stays until it is fixed. A line of a PBI with an open Task is not among
+ * (`rejected`, with how the work goes on) that stays until it is fixed. A line asked again says the earlier "違う" as its `background`. A line of a PBI with an open Task is not among
  * `confirmations`, yet its waiting "違う" is still shown.
  */
 export function confirmationAsks(i: BacklogItem, shared: Partial<Ask>, resume: (id: string, answeredAt: number | null) => Ask["resume"], now: number): Ask[] {
@@ -100,6 +125,7 @@ export function confirmationAsks(i: BacklogItem, shared: Partial<Ask>, resume: (
     // before its 期日 the line is listed but not answerable; the very time is past, as `afterTime` readers count it
     const due = c.after && afterTime(c.after) > now ? c.after : null;
     const at = Date.parse(i.updatedAt);
+    const before = i.rejected?.find((x) => x.n === c.n);
     out.push({
       ...(shared as Ask),
       id: idOf(c.n),
@@ -110,6 +136,7 @@ export function confirmationAsks(i: BacklogItem, shared: Partial<Ask>, resume: (
       changedAt: at,
       reason: "受け入れ条件の利用者確認",
       question: c.text,
+      ...(before ? { background: askedAgain(before, now) } : {}),
       ...(due ? { deferred: "due" as const, conditions: [{ key: "after", value: due, met: false }] } : {}),
       next: `PBI #${i.number} の受け入れ条件 ${c.n} のチェック`,
       source: { label: `#${i.number} の受け入れ条件 ${c.n}`, url: i.url, taskId: null },

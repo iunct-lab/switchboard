@@ -172,12 +172,14 @@ export function withWaits(waiting: Map<BacklogItem, PbiWait>, targets: Targets, 
 /**
  * Takes the confirmation lines that name decisions (`confirmDecisionsOf`) out of `confirmations` once every named number
  * is stored: the decisions' own cards ask, not the user's check. One still labelled `needs-decision` keeps the PBI
- * from being `closable`. A number not stored leaves its line as is. The answers are `pbiProgress`'s again, over the
+ * from being `closable`. A number not stored leaves its line as is. Out of `userChecks` a line goes only once none of its
+ * decisions is still open: until then the person has to answer. The answers are `pbiProgress`'s again, over the
  * item as it stands now (a Task's open question holds its PBI too).
  */
 export function withConfirmDecisions(items: BacklogItem[], targets: Targets): void {
   for (const i of items) {
     if (i.type !== "pbi") continue;
+    i.userChecks = i.userChecks?.filter((ns) => ns.length === 0 || !ns.every((n) => targets.get(n)?.labels.includes("needs-decision") === false));
     let held = false;
     const decided = i.confirmations.filter((c) => {
       const ns = confirmDecisionsOf(c.text);

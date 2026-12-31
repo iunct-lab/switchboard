@@ -22,6 +22,9 @@ import { runnerLabel } from "../runners.ts";
 import { asksInScope, stallOutsideScope, type Scope } from "../scope.ts";
 import { task as tm } from "../i18n/task.ts";
 import { TIER_LABEL, TIER_NOTE, tierSections } from "../askTier.ts";
+import { applyAskFilter, ASK_FACETS, ASK_FILTER_KEY, askFilterActive } from "../askFilter.ts";
+import { facetActive, facetStore, loadFacets, saveFacets, type FacetSelection } from "../facetFilter.ts";
+import { FacetFilter } from "./FacetFilter.tsx";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
 import { grantHeadLine, headsBeside, headsOfGrant, askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, shownWhy, repliesToTask, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenLink, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
 
@@ -457,8 +460,14 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
   // the cards answered here, by the id they were shown with, and the one being sent
   const [answered, setAnswered] = useState<Map<string, Answered>>(new Map());
   const [sending, setSending] = useState<string | null>(null);
-  // the person's narrowed to the heading of what can be answered now; only while the screen is open
-  const [nowOnly, setNowOnly] = useState(false);
+  // the conditions picked are kept in the browser; the search only while the screen is open
+  const [filter, setFilter] = useState<FacetSelection>(() => loadFacets(facetStore(), ASK_FILTER_KEY, ASK_FACETS));
+  const [q, setQ] = useState("");
+  const changeFilter = (next: FacetSelection) => {
+    setFilter(next);
+    const store = facetStore();
+    if (store) saveFacets(store, ASK_FILTER_KEY, next);
+  };
   // the rows opened, by row key; only while the screen is open, and a list read again does not close one
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // the questions answered here, each with the ids the list already had answered for it then: the answer's result stays in
@@ -613,18 +622,25 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
   // a question answered here stays in the person's row, with what the answer did, until the screen is opened again (a tool approval is a card of its own: it goes where the list has it)
   // one that went on by its recommendation was never the person's: answered here, it goes where the list has it
   const stays = (a: Ask) => { const was = answered.get(a.id); return a.kind !== "approval" && !a.proceeding && (!!was && !was.changed || answeredInRow(a, answeredRows)); };
+  // the filter narrows each group's lines; what was answered here stays, so the answer's result can be read
+  const filtering = askFilterActive(filter, q);
+  const narrow = (list: Ask[], rows = true) => applyAskFilter(list, filter, q, Date.now(), (a) => stays(a) || answered.has(a.id), rows);
   // 待機中 is what Home lists under it (`waitingRows`): the Tasks that wait, and the question rows whose Task is not one of them
   const waitRows = waitingRows(props.tasks, props.stopMarks, all, Date.now(), { stall: stallAskOf(all), batches });
   const visibleIds = new Set(visible.map((a) => a.id));
-  const waitTasksShown = waitRows.tasks.filter((w) => narrowed === null || (w.task.workspaceId ?? "") === narrowed);
-  const waitAskRowsShown = waitRows.asks.filter((r) => r.asks.some((a) => visibleIds.has(a.id)));
+  // a waiting Task is no question: it has no condition to hold, and the search reads its title
+  const waitTasksShown = waitRows.tasks.filter((w) => (narrowed === null || (w.task.workspaceId ?? "") === narrowed) && !facetActive(filter) && w.task.title.toLowerCase().includes(q.trim().toLowerCase()));
+  const waitAskRowsShown = waitRows.asks.filter((r) => r.asks.some((a) => visibleIds.has(a.id)) && narrow(r.asks).length > 0);
   const waitingTotal = waitTasksShown.length + waitAskRowsShown.length;
   const waitingGroup = { key: "waiting" as const, label: t(common.laneWaits), asks: waitAskRowsShown.flatMap((r) => r.asks).filter((a) => visibleIds.has(a.id)) };
-  const grouped = groupAsks(visible.filter((a) => !stays(a))).filter((g) => g.key !== "waiting");
+  const grouped = groupAsks(visible.filter((a) => !stays(a))).flatMap((g) => {
+    const left = g.key === "waiting" ? [] : g.key === "person" ? g.asks : narrow(g.asks, false);
+    return left.length > 0 ? [{ ...g, asks: left }] : [];
+  });
   // in the groups' order: after the person's and the ones going on by their recommendation
   const others = waitingTotal === 0 ? grouped : [...grouped.filter((g) => g.key === "person" || g.key === "proceeding"), waitingGroup, ...grouped.filter((g) => g.key !== "person" && g.key !== "proceeding")];
   const personBase = others.find((g) => g.key === "person");
-  const personAsks = visible.filter((a) => stays(a) || personBase?.asks.includes(a)).map(cardOf);
+  const personAsks = narrow(visible.filter((a) => stays(a) || personBase?.asks.includes(a))).map(cardOf);
   const person = personAsks.length > 0 ? { key: "person" as const, label: personBase?.label ?? t(tm.groupPerson), asks: personAsks } : null;
   const scoped = [...(person ? [person] : []), ...others.filter((g) => g.key !== "person")];
   // the waits past their limit that are answered here: a heading per kind of wait, out of the rows
@@ -635,20 +651,12 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
     sections: workspaceSections(personAsks.filter((a) => a.kind !== "approval" && !inWaits.has(a.id))).map((s) => ({ ...s, rows: askRows(s.asks) })),
     waits,
   }, answeredRows);
-  // narrowed, a row answered here that went to another heading with what is left of it still shows what the answer did
-  const answeredOnly = (s: (typeof tiers)[number]) => {
-    const sections = s.sections.map((w) => ({ ...w, rows: w.rows.filter((r) => r.asks.some(stays)) })).filter((w) => w.rows.length > 0);
-    return sections.length === 0 ? [] : [{ ...s, approvals: [], waits: [], sections, open: sections.reduce((n, w) => n + w.rows.filter((r) => r.open).length, 0) }];
-  };
-  const tiersShown = nowOnly ? tiers.flatMap((s) => (s.tier === "now" ? [s] : answeredOnly(s))) : tiers;
-  // the button's count is its heading's, with the live approvals not in the list yet
-  const nowCount = (tiers.find((s) => s.tier === "now")?.open ?? 0) + unlisted.length;
-  const waitsShown = tiersShown.flatMap((s) => s.waits);
+  const waitsShown = tiers.flatMap((s) => s.waits);
   // a failure whose question is no longer under a heading (it changed, or left the list) is still said
   const waitFailedGone = waitFailed.filter((f) => !waitsShown.some((a) => a.id === f.id));
-  const personShown = tiersShown.reduce((n, s) => n + s.approvals.length + s.sections.reduce((k, w) => k + w.rows.length, 0) + s.waits.length, waitFailedGone.length);
+  const personShown = tiers.reduce((n, s) => n + s.approvals.length + s.sections.reduce((k, w) => k + w.rows.length, 0) + s.waits.length, waitFailedGone.length);
   // the group's heading counts as the screen's does: the rows still open, and the tool approvals still open
-  const personOpen = tiersShown.reduce((n, s) => n + s.open, 0);
+  const personOpen = tiers.reduce((n, s) => n + s.open, 0);
   // the live approvals not in the list yet have no Workspace: shown (and counted) whatever the filter
   const open = (narrowed === null ? needsCount(all) : (chips.find((c) => c.key === narrowed)?.count ?? 0)) + unlisted.length;
   const toggle = (key: string) => setExpanded((s) => { const n = new Set(s); if (!n.delete(key)) n.add(key); return n; });
@@ -692,22 +700,17 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
             {t(m.reload)}
           </button>
         </div>
+        {/* narrows on top of the header's scope */}
         <div className="ask-filters">
-          {/* the one toggle: it narrows on top of the header's scope */}
-          {(chips.length > 0 || unlisted.length > 0) && (
-            <div className="ask-now-row">
-              <button className={nowOnly ? "pri" : undefined} aria-pressed={nowOnly} onClick={() => setNowOnly((q) => !q)}>
-                {TIER_LABEL.now} {nowCount}
-              </button>
-            </div>
-          )}
+          <FacetFilter prefix="asks" q={q} onQ={setQ} searchLabel={t(m.askSearchLabel)} facets={ASK_FACETS} filter={filter} onChange={changeFilter} />
+          {filtering && <div className="hint ask-filter-hint">{t(m.filterHint)}</div>}
         </div>
-        {nowOnly && unlisted.length === 0 && !stall && personShown === 0 && <div className="hint ask-now-none">{t(m.nowNone)}</div>}
+        {filtering && list && personShown === 0 && others.every((g) => g.key === "person") && waitingTotal === 0 && <div className="hint ask-filter-none">{t(m.filterNone)}</div>}
         {failed && <div className="hint warn ask-failed">{list ? t(m.failedStale) : t(m.failedNone)}{t(m.failedRetry)}</div>}
         {!list && !failed && <div className="muted">{t(m.loading)}</div>}
         {list && list.asks.length === 0 && <div className="muted">{t(m.noAsks)}</div>}
       </section>
-      {/* the stalled queue's notice, which the scope leaves out, so what Home's card sends here is here; not counted, and answerable now, so the toggle keeps it */}
+      {/* the stalled queue's notice, which the scope leaves out, so what Home's card sends here is here; not counted, and the filter leaves it, as it does the batches (logins and deploy approvals) */}
       {stall && card(stall, true)}
       {batches.map((b) => (
         <BatchCard key={b.id} batch={b} onOpenTask={props.onOpenTask} onError={props.onError} onDone={load} />
@@ -729,7 +732,7 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
         if (isPerson && personShown === 0) return null;
         const body = isPerson ? (
           <>
-            {tiersShown.map((tier) => (
+            {tiers.map((tier) => (
               <div key={tier.tier} className={`ask-tier ask-tier-${tier.tier}`} data-tier={tier.tier}>
                 <h5 className="ask-tier-head">
                   {TIER_LABEL[tier.tier]} <span className="hint">{tier.open}</span>

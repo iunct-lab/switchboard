@@ -35,6 +35,10 @@ describe("a confirmation answered 違う waits to be fixed", () => {
 
   test("it opens again when the line changed or every Task closed after the answer, and is gone once checked", () => {
     expect(rejectionsOf([{ body: rejectLine(1, LINE1, "x"), createdAt: SENT }], [{ n: 1, text: "書き換えた行（利用者確認: 画面）" }])).toEqual([]);
+    // the same condition with other words on how to check it: still told, marked as reworded, and not waited on
+    const reworded = "画面で見える（利用者確認: v2 の後 — 画面）";
+    expect(rejectionsOf([{ body: rejectLine(1, LINE1, "x"), createdAt: SENT }], [{ n: 1, text: reworded }])).toEqual([{ n: 1, text: reworded, reason: "x", at: SENT, reworded: true }]);
+    expect(pendingRejection(waiting({ rejected: [{ ...rejected, text: reworded, reworded: true }] }), 1)).toBeNull();
     expect(rejectionsOf([{ body: rejectLine(1, LINE1, "x"), createdAt: SENT }], [{ n: 2, text: LINE2 }])).toEqual([]);
     expect(pendingRejection(waiting({ tasks: { total: 2, done: 2, doneAt: "2026-12-06T09:00:00Z" } }), 1)).toBeNull();
     expect(confirms(waiting({ tasks: { total: 2, done: 2, doneAt: "2026-12-06T09:00:00Z" } })).map((a) => a.state)).toEqual(["open", "open"]);
@@ -62,5 +66,31 @@ describe("a confirmation answered 違う waits to be fixed", () => {
     expect(rejectionsOf([{ body: `## 回答\n\n受け入れ条件 6「${text}」は違います: 送ったのに「直し待ち」が出ない\n二行目`, createdAt: at }], [{ n: 6, text }])).toEqual([{ n: 6, text, reason: "送ったのに「直し待ち」が出ない\n二行目", at }]);
     expect(rejectionsOf([{ body: `## 回答\n\n受け入れ条件 6「${text}」を確認しました。`, createdAt: at }], [{ n: 6, text }])).toEqual([]);
     expect(rejectionsOf([{ body: "## 回答\n\nA", createdAt: at }], [{ n: 6, text }])).toEqual([]);
+  });
+
+  test("asked again, it says the earlier 違う with its time and words", () => {
+    const again = "12/6 09:55 に「違う」と答えた条件です。直した後の聞き直しで、前の答えは記録されています。前の答え: スマホで崩れる";
+    const closed = { total: 2, done: 2, doneAt: "2026-12-06T09:00:00Z" };
+    const nextDay = NOW + 24 * 3_600_000;
+    // opened by the Tasks closing: the line that was answered says so, the one never answered does not
+    expect(confirms(waiting({ tasks: closed }), nextDay).map((a) => [a.state, a.background])).toEqual([["open", again], ["open", null]]);
+    // opened by the line being reworded, the way to check it only
+    const reworded = "画面で見える（利用者確認: v2 の後 — 画面）";
+    const rows = rejectionsOf([{ body: rejectLine(1, LINE1, "スマホで崩れる"), createdAt: SENT }], [{ n: 1, text: reworded }]);
+    expect(confirms(waiting({ confirmations: [{ n: 1, text: reworded, after: null }], rejected: rows }), nextDay).map((a) => [a.state, a.background])).toEqual([["open", again]]);
+    // while it waits, it is the answered card as before
+    expect(confirms(waiting(), nextDay)[0]).toMatchObject({ state: "answered", background: null });
+    // the earlier words are cut at 200 characters, on one line
+    const long = confirms(waiting({ tasks: closed, rejected: [{ ...rejected, reason: `一\n${"あ".repeat(300)}` }] }), nextDay)[0]!;
+    expect(long.background).toEndWith(`前の答え: 一 ${"あ".repeat(198)}…`);
+  });
+
+  test("a line whose condition changed, or with a 確認しました since, is asked without it", () => {
+    const answered = [{ body: rejectLine(1, LINE1, "x"), createdAt: SENT }];
+    const changed = "書き換えた行（利用者確認: 画面）";
+    expect(rejectionsOf(answered, [{ n: 1, text: changed }])).toEqual([]);
+    // confirmed since, and reworded after that: the newest answer is the confirmation
+    const confirmed = [...answered, { body: `## 回答\n\n受け入れ条件 1「${LINE1}」を確認しました。\n\n前の「」は違います: は直った`, createdAt: "2026-12-06T03:00:00Z" }];
+    expect(rejectionsOf(confirmed, [{ n: 1, text: "画面で見える（利用者確認: 別の版）" }])).toEqual([]);
   });
 });

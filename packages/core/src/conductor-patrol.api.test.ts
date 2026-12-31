@@ -204,6 +204,34 @@ test("what nothing moved on is told again at the patrol after the quiet time, wh
   expect(prompt).not.toContain(b);
 }, 30_000);
 
+test("an approval and a question answerable now are given to each patrol and raised again, a hands one is named by one patrol only", async () => {
+  const d = await daemon();
+  await d.startAt("08:00");
+  const now = await d.ended("調べ 判断", `${decision}## 判断待ち\n**問い**: どれか`);
+  const hands = await d.ended("調べ 手元", `\`\`\`switchboard-stop\n${JSON.stringify({ id: "login", op: "login", target: "sso", reason: "auth", safety: "before-effect", evidence: "ログインが要る", state: "waiting", conditions: [], actions: [] })}\n\`\`\`\n`);
+  const t = core!.tasks.create({ cwd: home!, title: "調べ 承認", prompt: "調べ 承認", runner: "claude" });
+  await waitFor(async () => d.runs.some((r) => r.prompt === "調べ 承認"));
+  d.runs.find((r) => r.prompt === "調べ 承認")!.emit({ t: "permission.ask", id: "p1", kind: "exec", tool: "Bash", detail: "rm -rf build" });
+  await waitFor(async () => d.db().openNudges().some((n) => n.taskId === t.id));
+  const tiers = (await d.get<AskList>("/api/asks")).asks.filter((a) => a.task && [now, hands, t.id].includes(a.task.id));
+  expect(Object.fromEntries(tiers.map((a) => [a.task!.id, a.tier]))).toEqual({ [now]: "now", [hands]: "hands", [t.id]: "now" });
+  const raises = (id: string) => shownNudges(d.db()).find((n) => n.taskId === id)!.raises;
+
+  // the interval, the next morning (which is given what moved since the morning before) and two days after it
+  for (const ms of [3 * HOUR, 20 * HOUR, 25 * HOUR, 25 * HOUR]) await d.advance(ms);
+  const prompts = d.patrolRuns().map((r) => r.prompt);
+  expect(prompts.length).toBeGreaterThanOrEqual(3);
+  expect(d.written()).toEqual([]);
+  expect(d.patrols().some((p) => p.morning && p.session !== null)).toBe(true);
+  expect(prompts.map((p) => p.includes(hands))).toEqual(prompts.map((_, i) => i === 0));
+  for (const p of prompts) {
+    expect(p).toContain(now);
+    expect(p).toContain(t.id);
+    expect(p).toMatch(/手を動かすもの: [1-9]\d* 件/);
+  }
+  expect([raises(now) > 1, raises(t.id) > 1, raises(hands)]).toEqual([true, true, 1]);
+}, 30_000);
+
 test("ten patrols that answer with operations, a permission and proposals start, answer and permit nothing", async () => {
   const d = await daemon();
   await d.startAt("08:00");

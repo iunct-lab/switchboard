@@ -74,7 +74,7 @@ const askedOf = (items: BacklogItem[]) => items.filter((i) => i.stage === "needs
 /** In-progress PBIs, whose Tasks are read too. */
 const buildingOf = (asked: BacklogItem[]) => asked.filter((i) => i.stage === "in-progress" && i.type === "pbi").map((i) => i.number);
 
-/** The "違う" answers of a PBI still waiting on the words of its body's confirmation lines (`rejectionsOf`). */
+/** The "違う" answers of a PBI still told of its body's confirmation lines (`rejectionsOf`). */
 function withRejected(i: BacklogItem, nodes: Comment[], body: string): void {
   const rejected = rejectionsOf(nodes, confirmationsOf(body));
   if (rejected.length) i.rejected = rejected;
