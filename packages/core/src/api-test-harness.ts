@@ -631,7 +631,9 @@ export function endableClaude(permissionModes: RunnerAdapter["permissionModes"] 
 
 export const releaseHold = async (base: string) => ((await (await fetch(`${base}/api/daemon/release`)).json()) as { hold: unknown }).hold;
 
-export const settle = async (until: () => boolean) => { for (const t0 = Date.now(); !until() && Date.now() - t0 < 20_000; ) await Bun.sleep(10); };
+export const settle = async (until: () => boolean) => {
+  for (const t0 = Date.now(); !until(); await Bun.sleep(10)) if (Date.now() - t0 >= 20_000) throw new Error("timeout waiting for condition");
+};
 
 export const CHECK = { promotionCheckMs: 50 };
 

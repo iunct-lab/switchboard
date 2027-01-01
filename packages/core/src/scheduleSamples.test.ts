@@ -221,12 +221,12 @@ test("samples: an instance from before the list (the old flag in its settings) i
   expect(db.getSetting<unknown>("uiLayers.seeded", null)).toBe(true);
 });
 
-/** Makes the first `setSetting` of `key` throw, as a disk error at the record would. */
-function failRecordOnce(key: string) {
+/** Makes the first `setSetting` of `key` (the first whose value `when` takes) throw, as a disk error at the record would. */
+function failRecordOnce(key: string, when: (v: unknown) => boolean = () => true) {
   const real = db.setSetting.bind(db);
   let thrown = false;
   db.setSetting = (k: string, v: unknown) => {
-    if (k === key && !thrown) {
+    if (k === key && !thrown && when(v)) {
       thrown = true;
       throw new Error("disk I/O error");
     }
@@ -248,6 +248,46 @@ test("addSamples: a failure to record a sample's id leaves no row, and the next 
   expect(addSamples(db, scheduler, metaId, TWO).map((s) => s.title)).toEqual(["（サンプル）一つ目", "（サンプル）二つ目"]);
   expect(addSamples(db, scheduler, metaId, TWO)).toEqual([]);
   expect(scheduler.list()).toHaveLength(2);
+});
+
+test("addSamples: a sample in the middle that fails at its write takes only itself back; the ones before and after it are committed", () => {
+  const three: ScheduleSample[] = [...TWO, { id: "three", title: "三つ目", cron: "0 9 3 * *", runner: "claude", prompt: "三つ目をしてください。" }];
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    failRecordOnce(SAMPLES_KEY, (v) => (v as string[]).includes("two"));
+    expect(addSamples(db, scheduler, metaId, three).map((s) => s.title)).toEqual(["（サンプル）一つ目", "（サンプル）三つ目"]);
+  } finally {
+    console.warn = warn;
+  }
+  db.close();
+  db = new Db(join(home, "db.sqlite"));
+  expect(db.listSchedules().map((s) => s.title).sort()).toEqual(["（サンプル）一つ目", "（サンプル）三つ目"]);
+  expect(db.getSetting<string[]>(SAMPLES_KEY, [])).toEqual(["one", "three"]);
+});
+
+test("addSamples: when SQLite takes the whole transaction back (a full disk), the start goes on with what is stored, and the next call adds the rest", () => {
+  const real = db.setSetting.bind(db);
+  let full = true;
+  db.setSetting = (k: string, v: unknown) => {
+    if (full && k === SAMPLES_KEY && (v as string[]).includes("two")) {
+      full = false;
+      db.sqlite.run("ROLLBACK"); // what SQLite does by itself on a full disk, savepoints included
+      throw new Error("database or disk is full");
+    }
+    return real(k, v);
+  };
+  const warn = console.warn;
+  const warned: string[] = [];
+  console.warn = (m: string) => warned.push(m);
+  try {
+    expect(addSamples(db, scheduler, metaId, TWO)).toEqual([]);
+  } finally {
+    console.warn = warn;
+  }
+  expect(warned.join("\n")).toContain("disk is full");
+  expect(scheduler.list()).toHaveLength(0);
+  expect(addSamples(db, scheduler, metaId, TWO).map((s) => s.title)).toEqual(["（サンプル）一つ目", "（サンプル）二つ目"]);
 });
 
 test("ensureSecretScan: a failure to record leaves no row, and the next call adds one scan and records it", () => {
