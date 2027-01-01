@@ -76,29 +76,37 @@ export const SCHEDULE_SAMPLES: readonly ScheduleSample[] = [
 /**
  * Adds the samples the setting does not hold yet to `workspaceId`, disabled; returns the rows it added. Each id is
  * recorded in the same transaction as its row, so one that failed leaves neither and is tried again at the next start,
- * and the others are in.
+ * and the others are in. The outer transaction around the loop makes one commit of all of them; each row's own
+ * transaction is a savepoint inside it, so a failure takes back only that one.
  */
 export function addSamples(db: Db, scheduler: Scheduler, workspaceId: string, samples: readonly ScheduleSample[] = SCHEDULE_SAMPLES): Schedule[] {
   const added: Schedule[] = [];
   const failed: string[] = [];
-  for (const s of samples) {
-    const have = db.getSetting<string[]>(SAMPLES_KEY, []);
-    if (have.includes(s.id)) continue;
-    try {
-      // the row and its record are one write: a failure to record rolls the row back, so the next call does not add it twice
-      added.push(
-        db.sqlite.transaction(() => {
-          const row = scheduler.create({ title: SAMPLE_TITLE_PREFIX + s.title, cron: s.cron, action: "prompt", prompt: s.prompt, runner: s.runner, workspaceId, enabled: false });
-          db.setSetting(SAMPLES_KEY, [...have, s.id]);
-          return row;
-        })(),
-      );
-    } catch (e) {
-      failed.push(`${s.id} (${String((e as Error).message ?? e)})`);
-    }
+  try {
+    db.sqlite.transaction(() => {
+      for (const s of samples) {
+        const have = db.getSetting<string[]>(SAMPLES_KEY, []);
+        if (have.includes(s.id)) continue;
+        try {
+          // the row and its record are one write: a failure to record rolls the row back, so the next call does not add it twice
+          added.push(
+            db.sqlite.transaction(() => {
+              const row = scheduler.create({ title: SAMPLE_TITLE_PREFIX + s.title, cron: s.cron, action: "prompt", prompt: s.prompt, runner: s.runner, workspaceId, enabled: false });
+              db.setSetting(SAMPLES_KEY, [...have, s.id]);
+              return row;
+            })(),
+          );
+        } catch (e) {
+          failed.push(`${s.id} (${String((e as Error).message ?? e)})`);
+        }
+      }
+    })();
+  } catch (e) {
+    // the commit itself failed (on a full disk SQLite takes the whole transaction back): the start goes on, and the next one adds what is missing
+    failed.push(`the commit (${String((e as Error).message ?? e)})`);
   }
   if (failed.length) console.warn(`schedule samples: could not add ${failed.join(", ")}`);
-  return added;
+  return added.filter((row) => db.getSchedule(row.id));
 }
 
 /** What the daemon puts in by itself besides the samples (ids, as `SAMPLES_KEY` records the samples): once each, so one the person deleted or turned off stays so. */

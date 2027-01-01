@@ -1,5 +1,5 @@
 // test-reads: packages/core/fixtures/
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test, setSystemTime } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -610,7 +610,8 @@ describe("the uplink's mode stays with the daemon", () => {
       core = await startServer(cfg, [holding], { port: 0, selfdevChecks: false, dryRunRestart: true, gitOrigin: () => null, gh: importing(gh, () => []), judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined), s3: memoryS3() });
       expect(process.env.SWITCHBOARD_UPLINK).toBeUndefined();
       const out = join(home, "env");
-      process.exit = (() => undefined) as unknown as typeof process.exit;
+      // an exit that returns leaves performRestart waiting for the replacement: move the clock past its deadline
+      process.exit = (() => { setSystemTime(new Date(Date.now() + 16_000)); }) as unknown as typeof process.exit;
       const sc = { db: { listWorkingTasks: () => [] }, restarting: true, broadcast: () => {}, stopAll: async () => {}, cfg, server: { port: health.port } };
       await performRestart(sc as unknown as Parameters<typeof performRestart>[0], ["/bin/sh", "-c", `env > '${out}.tmp' && mv '${out}.tmp' '${out}'`], false, true);
       process.exit = exit;
@@ -618,6 +619,7 @@ describe("the uplink's mode stays with the daemon", () => {
       const child = Object.fromEntries(readFileSync(out, "utf8").split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
       expect(loadConfig({ ...child, SWITCHBOARD_HOME: join(home, "next") }).uplink.mode).toBe("send");
     } finally {
+      setSystemTime();
       process.exit = exit;
       health.stop(true);
       for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;

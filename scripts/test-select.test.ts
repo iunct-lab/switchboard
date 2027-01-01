@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildImportGraph, classify, findStaleReads, findUndeclared, formatSelection, namedImports, parseReads, select, repoFiles, selectFrom } from "./test-select";
+import { buildImportGraph, classify, findStaleReads, findUndeclared, formatSelection, isTest, namedImports, parseReads, select, repoFiles, selectFrom } from "./test-select";
 
 /** 偽のツリー。パス → 中身。 */
 function tree(src: Record<string, string>) {
@@ -498,8 +498,12 @@ test("rescue/ の変更は rescue/src の全テストを選ぶ。移行・スキ
   const root = join(import.meta.dir, "..");
   const files = repoFiles(root);
   const read = (p: string) => readFileSync(join(root, p), "utf8");
+  // selectFrom reads the whole tree for each call: build what it builds once for all the changes below
+  const graph = buildImportGraph(files, read);
+  const tests = files.filter(isTest).sort();
+  const reads = new Map(tests.map((t) => [t, parseReads(read(t))]));
   const pick = (changed: string) => {
-    const s = selectFrom([changed], files, read);
+    const s = select([changed], graph, tests, reads);
     expect(s.full).toBeUndefined();
     return s.tests;
   };

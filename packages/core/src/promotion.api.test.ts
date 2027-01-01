@@ -1898,7 +1898,7 @@ describe("a pressed update: the check first, then the promotion, for the tag pre
       // pressed: a new check, which stops at a usage limit and waits to resume
       expect((await press(base)).status).toBe(202);
       await settle(() => reviews().length === 2);
-      const limited = reviews().at(-1)!;
+      const limited = reviews()[0]!; // the newest first
       claude.emit(reviewAt(claude, "v0.2.0"), { t: "session.end", status: "error", summary: "You've hit your session limit · resets 4:10am (Asia/Tokyo)" });
       await settle(() => core!.db.getTask(limited.id)?.resumeAt != null);
       // the next firing reads the check as failed (waiting to resume), and the press stays
