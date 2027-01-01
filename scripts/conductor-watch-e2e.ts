@@ -331,19 +331,24 @@ try {
   const marked = () => evaluate(`document.querySelector('.next-new').scrollIntoView({ block: 'center' })`);
   await marked();
   await shot("pc-home-card");
+  // a phone held upright: the rows and the questions are behind the strip, and each question is a line until pressed
+  const openStrip = () => until(() => evaluate(`(() => { const s = document.querySelector('.conductor-strip'); if (!s) return false; if (s.getAttribute('aria-expanded') === 'true') return true; s.click(); return false; })()`), "the strip opens");
+  const openLines = () => until(() => evaluate(`(() => { const shut = [...document.querySelectorAll('.conductor-asks > .ask-line[aria-expanded="false"]')]; shut.forEach((b) => b.click()); return !shut.length && !!document.querySelector('.conductor-asks > .needs-row')?.checkVisibility(); })()`), "the questions' cards open");
   const fit = () => evaluate<{ wide: number; small: number; header: number }>(`(() => { const main = document.querySelector('.main.home'); const card = document.querySelector('.conductor-asks').getBoundingClientRect();
     return { wide: Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll('.next-for-you *')].map((n) => n.getBoundingClientRect()).filter((r) => r.width).map((r) => Math.round(r.right - card.right))),
       small: [...document.querySelectorAll('.conductor-asks button')].filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44).length, header: Math.round(document.querySelector('.chrome').getBoundingClientRect().height) }; })()`);
   await size(390, 844, true);
   await open();
+  await openStrip();
   await unfold("phone");
   await until(async () => (await badge()) !== "", "the phone's badge");
+  await openLines();
   const phone = await fit();
   await shot("phone-home");
   assert(phone.wide <= 0 && phone.small === 0, `phone ${JSON.stringify(phone)}`);
   await evaluate(`document.querySelector('.next-row[data-kind="turn"]').scrollIntoView({ block: 'start' })`);
   await shot("phone-home-rows");
-  await marked();
+  await evaluate(`document.querySelector('.ask-line-new').scrollIntoView({ block: 'center' })`);
   await shot("phone-home-card");
   // the number on the tab adds no row to the header
   await evaluate(`document.querySelector('.chrome .tabs .badge').remove()`);
@@ -554,9 +559,9 @@ try {
   await open();
   await until(drawnWatch, "the phone's sections");
   await cardsDrawn();
-  const scrollTo = `(() => { const main = document.querySelector('.main.home'); return Math.round(document.querySelector('.conductor-tail').getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop); })()`;
-  const withSections = await evaluate<number>(scrollTo);
-  const without = await evaluate<number>(`(() => { const cards = [...document.querySelectorAll('.conductor-watch, .conductor-rules')]; cards.forEach((n) => n.style.display = 'none'); const at = ${scrollTo}; cards.forEach((n) => n.style.display = ''); return at; })()`);
+  // closed, the strip holds them and they take no height from the conversation
+  assert(await evaluate(`![...document.querySelectorAll('.conductor-watch, .conductor-rules')].some((n) => n.checkVisibility())`), "the sections are drawn over the phone's conversation");
+  await openStrip();
   const sizes = () => evaluate<{ wide: number; small: number }>(`(() => { const cards = [...document.querySelectorAll('.conductor-watch, .conductor-rules')];
     return { wide: Math.max(document.documentElement.scrollWidth - innerWidth, ...cards.flatMap((c) => [...c.querySelectorAll('*')].map((n) => Math.round(n.getBoundingClientRect().right - c.getBoundingClientRect().right)))),
       small: cards.flatMap((c) => [...c.querySelectorAll('button, a')]).filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44).length }; })()`);
@@ -737,7 +742,7 @@ try {
   await size(1280, 900, false);
 
   assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);
-  console.log(JSON.stringify({ ok: true, questions: want.length, unread, sends: sends.length, aborts, phone, drawMs, scrollToEnd: { without, withSections }, consoleErrors: errors.length }));
+  console.log(JSON.stringify({ ok: true, questions: want.length, unread, sends: sends.length, aborts, phone, drawMs, consoleErrors: errors.length }));
 } finally {
   ws?.close();
   chrome.kill();

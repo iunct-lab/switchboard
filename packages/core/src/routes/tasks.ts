@@ -88,6 +88,16 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "work
         const body = ((await req.json().catch(() => ({}))) ?? {}) as DeviceAuthInput;
         // after the body: a runner that ended while it was read has already had its wait cleared
         if (!sc.tasks.isLive(id)) return sc.bad("the task has no running runner", 409);
+        // the probe: a code came before its URL; asks for the person's signal and records nothing (the value is not in it)
+        if ((body as { probe?: unknown }).probe === true) {
+          try {
+            sc.deviceAuths.checkArmed(id);
+            return sc.json({ probe: true });
+          } catch (e) {
+            if (e instanceof NotArmed) return sc.bad("not armed", 409);
+            throw e;
+          }
+        }
         try {
           return sc.json(sc.deviceAuths.put(id, body));
         } catch (e) {

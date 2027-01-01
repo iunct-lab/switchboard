@@ -101,7 +101,8 @@ try {
     await call("Runtime.enable");
     await call("Page.enable");
     const section = `document.querySelector('.stuck-schedules')?.innerText ?? ''`;
-    const openBand = `(() => { const b = document.querySelector('.home-band'); if (!b) return false; if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`;
+    // a phone held upright: Home's bands are behind the strip, which marks that one is there
+    const openBand = `(() => { const s = document.querySelector('.conductor-strip'); if (!s) return false; if (s.offsetHeight && s.getAttribute('aria-expanded') !== 'true') { s.click(); return false; } const b = document.querySelector('.home-band'); if (!b) return false; if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`;
     const overflow = `document.documentElement.scrollWidth > document.documentElement.clientWidth`;
 
     // (b) Home: one row with name / count / reason / since / "not firing"; pressing it opens the newest Task. At 1280 and 390
@@ -110,6 +111,7 @@ try {
       await call("Page.navigate", { url: `${base}/` });
       // on arriving only the band says it, drawn to be noticed; the row is behind it
       await until(() => evaluate(`(() => { const b = document.querySelector('.home-band.alert'); return !!b && b.textContent.includes('止まった定期実行 1') && !document.querySelector('.stuck-schedules'); })()`), `${width}: the band says one is stuck`);
+      if (mobile) assert(await evaluate(`!!document.querySelector('.conductor-strip-alert')?.checkVisibility() && !document.querySelector('.home-band').checkVisibility()`), "(b) the closed strip does not mark the stuck schedule");
       await until(() => evaluate(openBand), `${width}: the cards open`);
       const text: string = await until(async () => { const t = await evaluate(section); return t.includes(TITLE) ? t : null; }, `${width}: the row on Home`);
       for (const want of ["止まり続けている定期実行 · 1", "2 回続けて同じ理由", "判断待ち: lock が残っている", "から", "発火を止めている"]) assert(text.includes(want), `(b) ${width}px lacks ${JSON.stringify(want)}: ${text}`);

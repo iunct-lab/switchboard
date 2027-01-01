@@ -250,6 +250,45 @@ describe("ops-kit/bin/device-auth", () => {
     }
   }, 10_000);
 
+  test("a code without a URL is asked of the daemon first: not armed stops the command with exit 75, and the probe carries no value", async () => {
+    answer = 409;
+    answerBody = { error: "not armed" };
+    try {
+      const r = await run(["--", "sh", "-c", `echo ${CODE}; sleep 30`], { DEVICE_AUTH_URL: `http://127.0.0.1:${server.port}/x` }, 0);
+      expect(r.code).toBe(75);
+      expect(r.out + r.err).not.toContain(CODE);
+      const posts = calls.filter((c) => c.method === "POST");
+      expect(posts).toEqual([{ method: "POST", auth: null, body: { probe: true } }]);
+      expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(0);
+    } finally {
+      answer = 200;
+      answerBody = null;
+    }
+  }, 10_000);
+
+  test("a code before its URL, and the daemon fails the probe (not a refusal): the command is stopped, exit 2, no value in the output", async () => {
+    answer = 500;
+    answerBody = null;
+    try {
+      const r = await run(["--", "sh", "-c", `echo ${CODE}; sleep 30`], { DEVICE_AUTH_URL: `http://127.0.0.1:${server.port}/x` }, 0);
+      expect(r.code).toBe(2);
+      expect(r.err).toContain("HTTP 500");
+      expect(r.out + r.err).not.toContain(CODE);
+    } finally {
+      answer = 200;
+      answerBody = null;
+    }
+  }, 10_000);
+
+  test("a code before its URL with a signal: the probe is accepted, the URL and code follow, and the command is not stopped", async () => {
+    answer = 200;
+    answerBody = null;
+    const r = await run(["--", "sh", "-c", `echo ${CODE}; sleep 0.3; echo ${URL_}; sleep 0.3`], { DEVICE_AUTH_URL: `http://127.0.0.1:${server.port}/x` }, 0);
+    expect(r.code).toBe(0);
+    expect(r.out + r.err).not.toContain(CODE);
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{ probe: true }, expect.objectContaining({ url: URL_, code: CODE })]);
+  }, 10_000);
+
   test("already logged in: the command exits 0 without printing a URL, nothing is posted, exit 0", async () => {
     const r = await run(["--", "bun", "-e", `console.log("Already logged in")`], { DEVICE_AUTH_URL: `http://127.0.0.1:${server.port}/x` }, 0);
     expect(r.code).toBe(0);

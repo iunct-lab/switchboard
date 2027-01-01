@@ -211,6 +211,11 @@ export async function checkMachine(deps: CheckDeps, input: CheckInput): Promise<
       must(await refused(s.get(uplinkProbe)), "uplink/ を読める");
       const del = await deps.aws(machineWho, ["s3api", "delete-object", "--bucket", input.bucket, "--key", uplinkProbe]);
       must(del.code !== 0, "uplink/ のキーを削除できる");
+      // its own backlog edits: a key is made by the real edits only, so nothing is put here; the refusal does not need the key
+      const backlogProbe = `backlog/${m}/switchboard-check.json`;
+      must(await refused(s.put(backlogProbe, bytes("{}"))), "backlog/ に条件の無い書き込み（上書き）ができる");
+      const backlogDelete = await deps.aws(machineWho, ["s3api", "delete-object", "--bucket", input.bucket, "--key", backlogProbe]);
+      must(backlogDelete.code !== 0, "backlog/ のキーを削除できる");
       must(await refused(s.put(`uplink/${OTHER_MACHINE}/switchboard-check.json`, bytes("{}"), { ifNoneMatch: true })), "他の名前の uplink/ に書ける");
       must(await refused(s.put(proofKey(OTHER_MACHINE, repo, CHECK_PBI), bytes("{}"))), "他の名前の lease-proof に書ける");
       must(await refused(s.put(lk, bytes("{}"))), "lease/ に条件の無い書き込みができる");

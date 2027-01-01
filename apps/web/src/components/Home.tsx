@@ -105,11 +105,13 @@ export function Home(props: {
   // the cards are drawn when the band is pressed, and stay open while this screen is shown
   const [cardsOpen, setCardsOpen] = useState(false);
   const band = homeBand(props.ledger, stuck, props.stall);
+  // a phone held upright: closed on every arrival, and not kept
+  const [digestOpen, setDigestOpen] = useState(false);
   return (
-    <main className="main home">
+    <main className="main home" data-digest={digestOpen ? "open" : undefined}>
       {props.scopeWorkspace && <WorkspaceBand workspace={props.scopeWorkspace} onOpenTerminal={props.onOpenTerminal} onOpenSettings={props.onOpenWorkspaceSettings} />}
       {!props.workspaces.some((w) => w.kind === "repo") && (
-        <section className="card">
+        <section className="card home-no-ws">
           <div className="row">
             <span>{t(home.noWorkspace)}</span>
             <button onClick={props.onOpenWorkspaces}>{t(home.addInSettings)}</button>
@@ -132,6 +134,9 @@ export function Home(props: {
 
       <Conductor
         {...props.conversation}
+        digestOpen={digestOpen}
+        onDigest={setDigestOpen}
+        alert={band.alert}
         workspaces={props.workspaces}
         stopMarks={props.stopMarks}
         onAnswer={answerAsk}

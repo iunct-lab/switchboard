@@ -472,6 +472,8 @@ async function main() {
     };
     await call("Page.enable");
     await call("Runtime.enable");
+    // a page the window does not focus fires no focus event: what a field does when it takes the focus would not be pictured
+    await call("Emulation.setFocusEmulationEnabled", { enabled: true });
     await call("Fetch.enable", { patterns: [{ urlPattern: "*/api/daemon/release*", requestStage: "Request" }] });
     for (const w of args.widths) {
       const size = WIDTHS[w];

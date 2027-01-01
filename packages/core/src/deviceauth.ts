@@ -55,6 +55,11 @@ export class DeviceAuths {
     return (this.armedUntil.get(taskId) ?? 0) > now;
   }
 
+  /** The probe a command makes before its URL is known: throws NotArmed without a signal, and records nothing either way. */
+  checkArmed(taskId: string, now = Date.now()): void {
+    if (!this.armed(taskId, now)) throw new NotArmed();
+  }
+
   /** Throws on a URL that is not https, an over-long code or a wait outside 1–900 s (the message never carries the value), and NotArmed without a signal. */
   put(taskId: string, input: DeviceAuthInput, now = Date.now()): DeviceAuthView {
     let url: URL;

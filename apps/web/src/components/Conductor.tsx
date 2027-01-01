@@ -17,7 +17,7 @@ import { ConductorPatrol } from "./ConductorPatrol.tsx";
 import { ConductorReports } from "./ConductorReports.tsx";
 import { ConductorReturn } from "./ConductorReturn.tsx";
 import { ConductorWatch } from "./ConductorWatch.tsx";
-import { NextForYou } from "./NextForYou.tsx";
+import { firstToDo, NextForYou } from "./NextForYou.tsx";
 import { CopyButton, WorkspaceTag } from "./ui.tsx";
 
 /** What the conversation reads from the app: the Task's detail kept like any open Task's, and every Workspace's questions. */
@@ -47,12 +47,20 @@ type Props = ConversationSource & {
   onOpenTask: (id: string) => void;
   onOpenAsks: () => void;
   onError: (msg: string) => void;
+  /** A phone held upright: what waits on the person is open in the conversation's place (the strip's press). */
+  digestOpen: boolean;
+  onDigest: (open: boolean) => void;
+  /** A stuck schedule or a stalled queue: the strip marks it. */
+  alert: boolean;
   /** The form that starts a Task directly, over the same words and files as the box. */
   compose: (draft: { text: string; onText: (v: string) => void; gone: number }, attach: ReturnType<typeof useAttachments>) => ReactNode;
 };
 
 /** How near the view's bottom the conversation's end counts as being read: what arrives then is followed. */
 const AT_END_PX = 60;
+
+/** How long after a press outside the box it is closed: the press's click has arrived by then. */
+const PRESS_OVER_MS = 100;
 
 /** How long after a failed read of what the view starts from it is asked again. */
 const RETRY_MS = 2000;
@@ -151,14 +159,25 @@ export function Conductor(props: Props) {
   const follow = useRef(false);
   const log = useRef<HTMLDivElement>(null);
   const box = useRef<BoxHandle>(null);
+  // Drawn on a phone held upright alone (CSS): its height says whether this is one.
+  const strip = useRef<HTMLButtonElement>(null);
+  // read by the scroll listener: while the strip is open, what scrolls is not the conversation
+  const digest = useRef(props.digestOpen);
+  digest.current = props.digestOpen;
   // where the box sends: always the conductor on arriving. Under the direct form the conversation ends above the form.
   const [direct, setDirect] = useState(false);
   const toEnd = () => (direct ? log.current : end.current)?.scrollIntoView({ block: "end" });
+  // the box is being used: on a phone it is one line until then, and it grows over what was at the view's bottom
+  const [engaged, setEngaged] = useState(false);
+  useLayoutEffect(() => {
+    // where the strip is not drawn (a PC) the box does not change its height
+    if (strip.current?.offsetHeight && engaged && follow.current && !direct && !props.digestOpen) toEnd();
+  }, [engaged]);
   useEffect(() => {
     const main = root.current?.closest(".main");
     if (!main) return;
     const onScroll = () => {
-      if (end.current) follow.current = Math.abs(end.current.getBoundingClientRect().bottom - main.getBoundingClientRect().bottom) < AT_END_PX;
+      if (end.current && !digest.current) follow.current = Math.abs(end.current.getBoundingClientRect().bottom - main.getBoundingClientRect().bottom) < AT_END_PX;
     };
     main.addEventListener("scroll", onScroll, { passive: true });
     return () => main.removeEventListener("scroll", onScroll);
@@ -166,7 +185,7 @@ export function Conductor(props: Props) {
   const lastSeq = detail?.events.at(-1)?.seq;
   useEffect(() => {
     // not under the direct form: the view would move away from what is being written there. Not while hidden either
-    if (follow.current && !direct && document.visibilityState === "visible") toEnd();
+    if (follow.current && !direct && !props.digestOpen && document.visibilityState === "visible") toEnd();
   }, [lastSeq]);
 
   // 「以前の会話を読む」: the page before the first event held; a short page is the start. The view keeps its place.
@@ -201,17 +220,60 @@ export function Conductor(props: Props) {
   };
   useLayoutEffect(() => {
     const main = root.current?.closest(".main");
-    if (main && fromBottom.current !== null) main.scrollTop = main.scrollHeight - fromBottom.current;
+    if (main && fromBottom.current !== null && !props.digestOpen) main.scrollTop = main.scrollHeight - fromBottom.current;
     fromBottom.current = null;
   }, [firstSeq]);
 
+  // The strip's press: what it holds is read from its top, and closing it comes back to where the conversation was.
+  const kept = useRef<{ top: number; fromBottom: number; first: number; last: number | undefined } | null>(null);
+  const pressStrip = () => {
+    const main = root.current?.closest(".main");
+    if (main && !props.digestOpen) kept.current = { top: main.scrollTop, fromBottom: main.scrollHeight - main.scrollTop, first: firstSeq, last: lastSeq };
+    props.onDigest(!props.digestOpen);
+  };
+  useLayoutEffect(() => {
+    const main = root.current?.closest(".main");
+    if (!main) return;
+    if (props.digestOpen) {
+      main.scrollTop = 0;
+      return;
+    }
+    const was = kept.current;
+    kept.current = null;
+    if (!was) return;
+    // what arrived meanwhile is followed by one who was at the end; pages read back meanwhile are above the place
+    if (follow.current && !direct && was.last !== lastSeq) toEnd();
+    else main.scrollTop = was.first === firstSeq ? was.top : main.scrollHeight - was.fromBottom;
+  }, [props.digestOpen]);
+  // 「会話の最新へ」 of the heading: on a phone held upright it is behind the strip, which it closes
+  const latest = () => {
+    if (!props.digestOpen) return toEnd();
+    kept.current = null;
+    props.onDigest(false);
+    requestAnimationFrame(toEnd);
+  };
+  // turned to a width with no strip, nothing could close it
+  useEffect(() => {
+    if (!props.digestOpen) return;
+    const check = () => {
+      if (strip.current?.offsetHeight) return;
+      // the place kept is the other width's: what was being read stays in view instead, and what arrives does not move it
+      kept.current = null;
+      follow.current = false;
+      props.onDigest(false);
+    };
+    window.addEventListener("resize", check);
+    return () => window.removeEventListener("resize", check);
+  }, [props.digestOpen]);
+
   // Where the view starts: on the unread line when there is one, whatever waits above it; else, the first time, on the last
-  // of the conversation with nothing to answer and nothing told as moved, and on the top with either.
+  // of the conversation with nothing to answer and nothing told as moved, and on the top with either. On a phone held
+  // upright both are behind the strip, so it is the last of the conversation.
   const unreadLine = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   const lineDrawn = rows.some((r) => r.kind === "unread");
   useLayoutEffect(() => {
-    if (placed || !visible || !anchor || !waiting || !props.nudges || !watched || !read || (taskId && !held)) return;
+    if (placed || props.digestOpen || !visible || !anchor || !waiting || !props.nudges || !watched || !read || (taskId && !held)) return;
     if (unreadAt !== null && detail) {
       if (!reaches && !loadingOlder && !olderFailed) loadOlder(false);
       // not back at it yet, or what the daemon counted has not all come
@@ -225,18 +287,19 @@ export function Conductor(props: Props) {
       // the view does not keep its place for the pages read on the way to the line
       fromBottom.current = null;
       unreadLine.current?.scrollIntoView({ block: "start" });
-    } else if (opened.current ? follow.current : waiting.total === 0 && !props.nudges.nudges.length && rows.length) {
+    } else if (opened.current ? follow.current : (!!strip.current?.offsetHeight || (waiting.total === 0 && !props.nudges.nudges.length)) && rows.length) {
       follow.current = true;
       toEnd();
     }
     opened.current = true;
     setPlaced(true);
-  }, [placed, visible, anchor, !!waiting, !!props.nudges, watched, read, taskId, held, reaches, lineDrawn, loadingOlder, olderFailed]);
+  }, [placed, visible, anchor, !!waiting, !!props.nudges, watched, read, taskId, held, reaches, lineDrawn, loadingOlder, olderFailed, props.digestOpen]);
 
   // Read = the conversation's end has been in view while the screen is visible. Watched only once the view is placed, so
   // what the page shows on the way there does not count. The box stuck over the bottom hides what is under it.
   const tail = useRef<HTMLDivElement>(null);
-  const [atTail, setAtTail] = useState(false);
+  // null while nothing watches the end
+  const [atTail, setAtTail] = useState<boolean | null>(null);
   useEffect(() => {
     const main = root.current?.closest(".main");
     if (!placed || !main || !tail.current) return;
@@ -245,9 +308,9 @@ export function Conductor(props: Props) {
     watch.observe(tail.current);
     return () => {
       watch.disconnect();
-      setAtTail(false);
+      setAtTail(null);
     };
-  }, [placed, direct]);
+  }, [placed, direct, engaged]);
   const lastArrived = useMemo(() => detail?.events.filter((e) => countsAsUnread(e.ev)).at(-1)?.seq ?? 0, [detail?.events]);
   const sent = useRef(0);
   useEffect(() => {
@@ -272,10 +335,25 @@ export function Conductor(props: Props) {
 
   return (
     <section className="conductor" ref={root} aria-label={t(home.conductorHeading)}>
+      <button ref={strip} className="conductor-strip" aria-expanded={props.digestOpen} onClick={pressStrip}>
+        <span className="conductor-strip-what">
+          <span className="conductor-strip-head">
+            <b>{t(home.nextHeading)}</b>
+            {waiting && <span> {t(home.nextCounts, { unread: props.nudges?.unread ?? 0, waiting: waiting.total })}</span>}
+          </span>
+          {!props.digestOpen && <span className="conductor-strip-top">{firstToDo(props.asks, props.nudges)}</span>}
+        </span>
+        {props.alert && (
+          <span className="conductor-strip-alert" role="img" aria-label={t(home.stripAlert)}>
+            ⚠
+          </span>
+        )}
+        <span className="conductor-strip-fold">{props.digestOpen ? `${t(home.bandClose)} ▲` : `${t(home.bandOpen)} ▼`}</span>
+      </button>
       <div className="row head">
         <h5>{t(home.conductorHeading)}</h5>
         {rows.length > 0 && (
-          <button className="ghost" onClick={toEnd}>
+          <button className={`ghost conductor-latest${direct ? " direct" : ""}`} onClick={latest}>
             {t(home.conductorLatest)}
           </button>
         )}
@@ -337,11 +415,25 @@ export function Conductor(props: Props) {
         handle={box}
         direct={direct}
         onDirect={setDirect}
+        engaged={engaged}
+        onEngaged={setEngaged}
         compose={props.compose}
         working={state?.kind === "working"}
         onError={props.onError}
+        above={
+          atTail === false &&
+          !direct &&
+          !props.digestOpen && (
+            <button className="conductor-jump" aria-label={t(home.conductorLatest)} onClick={toEnd}>
+              ↓
+            </button>
+          )
+        }
         onSent={(id) => {
           follow.current = true;
+          // sent from under the open strip: back to the conversation, at its end
+          kept.current = null;
+          props.onDigest(false);
           setTaskId(id);
           requestAnimationFrame(toEnd);
         }}
@@ -443,7 +535,7 @@ type BoxHandle = { followUp: (row: ReturnRow) => void };
  * The box: words and files to the conductor, or the form that starts a Task directly — the same words and files in both.
  * What is written to the conductor is always words — no slash command is read from it.
  */
-function Box(props: { handle: Ref<BoxHandle>; direct: boolean; onDirect: (v: boolean) => void; compose: Props["compose"]; working: boolean; onSent: (taskId: string) => void; onError: (msg: string) => void }) {
+function Box(props: { handle: Ref<BoxHandle>; direct: boolean; onDirect: (v: boolean) => void; engaged: boolean; onEngaged: (v: boolean) => void; compose: Props["compose"]; working: boolean; above: ReactNode; onSent: (taskId: string) => void; onError: (msg: string) => void }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   // why the daemon did not take the last message; the text and the files stay for another try
@@ -461,6 +553,7 @@ function Box(props: { handle: Ref<BoxHandle>; direct: boolean; onDirect: (v: boo
     followUp: (row) => {
       // drawn within the press: a phone opens its keyboard only for a focus taken there
       flushSync(() => {
+        props.onEngaged(true);
         props.onDirect(false);
         setText((draft) => followUpText(row, draft));
       });
@@ -470,6 +563,38 @@ function Box(props: { handle: Ref<BoxHandle>; direct: boolean; onDirect: (v: boo
       a.scrollTop = a.scrollHeight;
     },
   }), []);
+  // what keeps the box open: words or files not sent, the direct form, or why the last message was not taken
+  const held = !empty || attach.busy || props.direct || refused !== null;
+  useLayoutEffect(() => {
+    if (held) props.onEngaged(true);
+  }, [held]);
+  // Closed by a press outside it alone, not by the field's blur: iOS Safari moves no focus to a pressed button, so the
+  // field would shrink from under the press. It closes once the press is over: shrinking while the finger is down moves
+  // what is being pressed at the conversation's end.
+  useEffect(() => {
+    if (held || !props.engaged) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const release = () => {
+      document.removeEventListener("pointerup", release);
+      document.removeEventListener("pointercancel", release);
+      timer = setTimeout(() => props.onEngaged(false), PRESS_OVER_MS);
+    };
+    const press = (e: PointerEvent) => {
+      // pressed again before it closed: this press decides
+      clearTimeout(timer);
+      if (top.current?.contains(e.target as Node)) return;
+      document.addEventListener("pointerup", release);
+      // a press that turned into a scroll ends here
+      document.addEventListener("pointercancel", release);
+    };
+    document.addEventListener("pointerdown", press);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("pointerdown", press);
+      document.removeEventListener("pointerup", release);
+      document.removeEventListener("pointercancel", release);
+    };
+  }, [held, props.engaged]);
   const choose = (direct: boolean) => {
     if (direct) setFormMade(true);
     props.onDirect(direct);
@@ -499,7 +624,8 @@ function Box(props: { handle: Ref<BoxHandle>; direct: boolean; onDirect: (v: boo
   };
   return (
     <>
-      <div ref={top} className={`conductor-box${props.direct ? " direct" : ""}`} data-keyboard-area>
+      <div ref={top} className={`conductor-box${props.direct ? " direct" : ""}`} data-engaged={props.engaged ? "" : undefined} data-keyboard-area>
+        {props.above}
         <div className="conductor-mode" role="group" aria-label={t(home.conductorModeLabel)}>
           <button aria-pressed={!props.direct} onClick={() => choose(false)}>
             {t(home.conductorModeSend)}
@@ -514,7 +640,7 @@ function Box(props: { handle: Ref<BoxHandle>; direct: boolean; onDirect: (v: boo
               {t(home.conductorRefused, { why: refused })}
             </div>
           )}
-          {props.working && <div className="hint">{t(home.conductorAddHint)}</div>}
+          {props.working && <div className="hint conductor-add-hint">{t(home.conductorAddHint)}</div>}
           <div className="composer">
             <div className={`dropzone ${drop.dropping ? "dropping" : ""}`} {...drop.handlers}>
               <textarea
@@ -523,6 +649,9 @@ function Box(props: { handle: Ref<BoxHandle>; direct: boolean; onDirect: (v: boo
                 rows={2}
                 aria-label={t(home.conductorBoxLabel)}
                 placeholder={t(home.conductorPlaceholder)}
+                onFocus={() => props.onEngaged(true)}
+                // closed by a swipe, the box leaves the focus in the field: a press there fires no focus
+                onClick={() => props.onEngaged(true)}
                 onChange={(e) => setText(e.target.value)}
                 onPaste={drop.onPaste}
                 onKeyDown={(e) => {

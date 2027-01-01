@@ -135,12 +135,15 @@ export async function deleteDeployKeys(deps: Pick<ForgeDeps, "gh">, machine: str
 /**
  * The work machine's side: each key goes to `<home>/work-machine/deploy/<owner>__<name>` (0600), each clone's origin becomes
  * `git@github.com:<owner>/<name>.git` and its `core.sshCommand` uses that key alone, and `gh` is logged out of github.com.
+ * ssh checks github.com strictly against `hostKeys` (known_hosts lines, written to `<home>/work-machine/known_hosts`), so a
+ * PC that never connected to GitHub over SSH can fetch and is not asked to trust a key.
  * A repository without a key is refused before anything is written. Nothing is printed or returned but labels.
  */
 export async function applyReadOnlyForge(input: {
   home: string;
   repos: { repo: string; path: string }[];
   keys: DeployKey[];
+  hostKeys: string[];
   git: ForgeDeps["git"];
   gh: ForgeDeps["gh"];
 }): Promise<ForgeStep> {
@@ -156,11 +159,16 @@ export async function applyReadOnlyForge(input: {
     writeFileSync(file, text.endsWith("\n") ? text : `${text}\n`, { mode: 0o600 });
     chmodSync(file, 0o600);
   }
+  const knownHosts = join(input.home, "work-machine", "known_hosts");
+  writeFileSync(knownHosts, `${input.hostKeys.join("\n")}\n`, { mode: 0o600 });
+  chmodSync(knownHosts, 0o600);
+  // git runs core.sshCommand through a shell, and ssh splits an -o value on spaces: the path is quoted for both
+  const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
   for (const { repo, path } of input.repos) {
     const origin = await input.git(["-C", path, "remote", "set-url", "origin", `git@github.com:${repo}.git`]);
     if (!origin.ok) return { ok: false, label: `origin（${repo}）` };
-    const ssh = await input.git(["-C", path, "config", "core.sshCommand", `ssh -i '${keyPathOf(repo).replaceAll("'", "'\\''")}' -o IdentitiesOnly=yes`]);
+    const ssh = await input.git(["-C", path, "config", "core.sshCommand", `ssh -i ${quoted(keyPathOf(repo))} -o IdentitiesOnly=yes -o ${quoted(`UserKnownHostsFile="${knownHosts}"`)} -o StrictHostKeyChecking=yes`]);
     if (!ssh.ok) return { ok: false, label: `core.sshCommand（${repo}）` };
   }
 

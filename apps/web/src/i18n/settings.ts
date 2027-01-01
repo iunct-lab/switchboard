@@ -663,7 +663,7 @@ export const settings = msgs({
   wmUrl: { ja: "インスタンスの URL", en: "Instance URL" },
   wmUrlHint: { ja: "https:// の、パスの無い URL", en: "An https:// URL with no path" },
   wmConnect: { ja: "インスタンスにつなぐ", en: "Connect to the instance" },
-  wmConnectNote: { ja: "押すと承認のページが新しいタブで開く。そこで照合の印を比べ、パスキーでログインして「作業マシンとしてつなぐ」を押す", en: "Opens the approval page in a new tab. There, compare the mark, log in with a passkey and press 'Connect as a work machine'" },
+  wmConnectNote: { ja: "押すと承認のページが新しいタブで開く。そこで照合の印を比べ、パスキーでログインして「<名前> としてつなぐ」を押す", en: "Opens the approval page in a new tab. There, compare the mark, log in with a passkey and press 'Connect as <name>'" },
   wmWaiting: { ja: "インスタンスの承認を待っている", en: "Waiting for the instance's approval" },
   wmMark: { ja: "照合の印 {mark}", en: "Mark {mark}" },
   wmLeft: { ja: "残り {left}", en: "{left} left" },

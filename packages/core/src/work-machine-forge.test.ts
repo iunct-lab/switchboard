@@ -7,6 +7,7 @@ import { applyReadOnlyForge, createDeployKeys, deleteDeployKeys, keygenPair, run
 
 // Fake values only: a key pair shaped like one and not a key. The private half must never reach a command line or a result.
 const FAKE_PRIVATE = "-----BEGIN FAKE TEST KEY-----\nfake-private-key-not-a-credential\n-----END FAKE TEST KEY-----\n";
+const HOST_KEYS = ["github.com ssh-ed25519 FAKEHOSTKEY"];
 const FAKE_PUBLIC = "ssh-ed25519 FAKEPUBLICKEY switchboard-machine-pc1";
 
 const ok = (stdout = ""): CmdResult => ({ ok: true, stdout, stderr: "" });
@@ -148,14 +149,14 @@ describe("applyReadOnlyForge: the work machine's side, in a real clone", () => {
     return { root, home, clone };
   }
 
-  test("the key is 0600, the origin is SSH, core.sshCommand uses that key alone, and gh is logged out", async () => {
+  test("the key is 0600, the origin is SSH, core.sshCommand uses that key and GitHub's host keys alone, and gh is logged out", async () => {
     const { root, home, clone } = setup();
     try {
       expect((await runCmd(["git", "init", "-q", clone])).ok).toBe(true);
       expect((await runCmd(["git", "-C", clone, "remote", "add", "origin", "https://github.com/owner/app.git"])).ok).toBe(true);
       const g = ghFake();
       const git = (args: string[]) => runCmd(["git", ...args]);
-      const r = await applyReadOnlyForge({ home, repos: [{ repo: "owner/app", path: clone }], keys: [{ repo: "owner/app", privateKey: FAKE_PRIVATE }], git, gh: g.gh });
+      const r = await applyReadOnlyForge({ home, repos: [{ repo: "owner/app", path: clone }], keys: [{ repo: "owner/app", privateKey: FAKE_PRIVATE }], hostKeys: HOST_KEYS, git, gh: g.gh });
       expect(r).toEqual({ ok: true });
 
       const keyFile = join(home, "work-machine", "deploy", "owner__app");
@@ -165,7 +166,10 @@ describe("applyReadOnlyForge: the work machine's side, in a real clone", () => {
       const origin = await runCmd(["git", "-C", clone, "remote", "get-url", "origin"]);
       expect(origin.stdout.trim()).toBe("git@github.com:owner/app.git");
       const ssh = await runCmd(["git", "-C", clone, "config", "--get", "core.sshCommand"]);
-      expect(ssh.stdout.trim()).toBe(`ssh -i '${keyFile}' -o IdentitiesOnly=yes`);
+      const hostsFile = join(home, "work-machine", "known_hosts");
+      expect(readFileSync(hostsFile, "utf8")).toBe(`${HOST_KEYS[0]}\n`);
+      expect(statSync(hostsFile).mode & 0o777).toBe(0o600);
+      expect(ssh.stdout.trim()).toBe(`ssh -i '${keyFile}' -o IdentitiesOnly=yes -o 'UserKnownHostsFile="${hostsFile}"' -o StrictHostKeyChecking=yes`);
 
       expect(g.calls).toEqual([["auth", "logout", "--hostname", "github.com"]]);
     } finally {
@@ -178,7 +182,7 @@ describe("applyReadOnlyForge: the work machine's side, in a real clone", () => {
     try {
       const g = ghFake();
       const git = async () => ok();
-      const r = await applyReadOnlyForge({ home, repos: [{ repo: "owner/app", path: clone }], keys: [], git, gh: g.gh });
+      const r = await applyReadOnlyForge({ home, repos: [{ repo: "owner/app", path: clone }], keys: [], hostKeys: HOST_KEYS, git, gh: g.gh });
       expect(r).toEqual({ ok: false, label: "鍵が無い（owner/app）" });
       expect(existsSync(join(home, "work-machine"))).toBe(false);
       expect(g.calls.length).toBe(0);
@@ -193,9 +197,9 @@ describe("applyReadOnlyForge: the work machine's side, in a real clone", () => {
       const keys = [{ repo: "owner/app", privateKey: FAKE_PRIVATE }];
       const repos = [{ repo: "owner/app", path: clone }];
       const already = ghFake({ answer: (a) => (a.includes("logout") ? fail("not logged in to github.com") : undefined) });
-      expect(await applyReadOnlyForge({ home, repos, keys, git: async () => ok(), gh: already.gh })).toEqual({ ok: true });
+      expect(await applyReadOnlyForge({ home, repos, keys, hostKeys: HOST_KEYS, git: async () => ok(), gh: already.gh })).toEqual({ ok: true });
       const broken = ghFake({ answer: (a) => (a.includes("logout") ? fail("HTTP 500") : undefined) });
-      expect(await applyReadOnlyForge({ home, repos, keys, git: async () => ok(), gh: broken.gh })).toEqual({ ok: false, label: "gh auth logout" });
+      expect(await applyReadOnlyForge({ home, repos, keys, hostKeys: HOST_KEYS, git: async () => ok(), gh: broken.gh })).toEqual({ ok: false, label: "gh auth logout" });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
