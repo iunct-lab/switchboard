@@ -3,7 +3,8 @@
  * The phone layout: at 390 × 844 (iPhone 14), 844 × 390 (its landscape) and a PC window narrowed to 390px, the task list
  * opens from the bottom bar, a task opens from it, and the list opens again to go to another task. On a phone the task screen
  * does not scroll sideways with long lines in it, a reply and an approval reach the runner, and 詳細 opens the task's Brief.
- * Home's new-task form fits a phone and 今すぐ始める starts a task from it. Knowledge (a folded card in Settings) stacks its list, the note and its
+ * Home's new-task form fits a phone and 今すぐ始める starts a task from it. With the keyboard up, Home's conductor box keeps
+ * 送る in view and 120px or more of the conversation above it. Knowledge (a folded card in Settings) stacks its list, the note and its
  * details, and a note picked from the list can be read. Ledger, Backlog and Schedules (its form open too) do not
  * scroll sideways, and a schedule is added from a phone. Settings does not either, its toggles' labels wrapping inside
  * the screen, with the LLM suggestions' "not detected" note shown too; its folded cards' titles are 44px or taller. At 1280 and 390 the top bar's Rescue opens the rescue page
@@ -26,6 +27,8 @@ const answered: string[] = [];
 const LONG = `https://example.com/${"a-very-long-path-segment/".repeat(12)}index.html`;
 const adapter: RunnerAdapter = {
   id: "claude", detect: async () => ({ available: true }),
+  // a read-only mode: without one the conductor takes no message
+  permissionModes: ["auto", "plan"].map((value) => ({ value, label: value, description: value })), defaultPermissionMode: "auto",
   start(opts, emit) {
     started.push(opts.prompt);
     let exit!: (code: number | null) => void;
@@ -74,7 +77,7 @@ const base = `http://127.0.0.1:${core.server.port}`;
 // LLM suggestions on with a runner that has no adapter, so Settings shows its "not detected" note in the toggle's label.
 // Written to the store: PATCH /api/settings refuses a runner that is not installed.
 const saved = await (await fetch(`${base}/api/settings`)).json();
-core.db.setSetting("settings", { ...saved, routing: { ...saved.routing, llm: { ...saved.routing.llm, enabled: true, runner: "codex" } } });
+core.db.setSetting("settings", { ...saved, routing: { ...saved.routing, llm: { ...saved.routing.llm, enabled: true } }, choices: { ...saved.choices, routing: { runner: "codex", model: "", effort: "" } } });
 const assert = (ok: unknown, message: string) => { if (!ok) throw new Error(message); };
 async function until<T>(fn: () => T | Promise<T>, label: string): Promise<NonNullable<T>> {
   const end = Date.now() + 20_000;
@@ -388,8 +391,23 @@ try {
     await restoreVisibleArea();
     results[label] = { textareaBottom: open.textareaBottom, sendBottom: open.sendBottom, conversation: open.conversation, bars: barsOpen, inViewKeeps: true };
 
-    // 2: Home's new-task form: its composer and 今すぐ始める are in the visible area (scrolled to, if need be).
-    await tap(`[...document.querySelectorAll('.tabs button')].find(b => b.textContent === 'Home')`, true);
+    // 2: Home's conductor box: opened by a finger with the keyboard up, it and 送る are in the visible area and the
+    // conversation keeps 120px above it. A message is sent first, so there is a conversation to see.
+    await tap(`[...document.querySelectorAll('.tabs button')].find(b => b.textContent.startsWith('Home'))`, true);
+    await tap(`document.querySelector('.conductor-box textarea')`, true);
+    await call("Input.insertText", { text: "スマホで読む長い話。".repeat(40) });
+    await tap(`document.querySelector('.conductor-box button.pri')`, true);
+    await until(() => evaluate(`document.querySelector('.conductor-log .msg') !== null`), `${label}: the conversation`);
+    await evaluate(`document.querySelector('.conductor-jump')?.click()`); // ↓, drawn when the end is not in view
+    await tap(`document.querySelector('.conductor-box textarea')`, true);
+    await setVisibleArea(450);
+    await Bun.sleep(200);
+    const talk = await evaluate(`(() => { const main = document.querySelector('.main.home').getBoundingClientRect(); const box = document.querySelector('.conductor-box').getBoundingClientRect(); const log = document.querySelector('.conductor-log').getBoundingClientRect(); const ta = document.querySelector('.conductor-box textarea').getBoundingClientRect(); const strip = document.querySelector('.conductor-strip').getBoundingClientRect(); const send = document.querySelector('.conductor-box button.pri').getBoundingClientRect(); return { kb: document.documentElement.hasAttribute('data-keyboard'), open: document.querySelector('.conductor-box').hasAttribute('data-engaged'), textareaBottom: ta.bottom, sendBottom: send.bottom, inside: ta.top >= main.top && send.bottom <= 450 && send.bottom <= main.bottom + 1, conversation: Math.round(Math.min(log.bottom, box.top) - Math.max(log.top, strip.bottom)) }; })()`) as { open: boolean; inside: boolean; conversation: number };
+    assert(talk.open && talk.inside && talk.conversation >= 120, `${label}: Home's conductor box: ${JSON.stringify(talk)}`);
+    await restoreVisibleArea();
+    results[`${label} home conversation`] = talk;
+
+    // Home's new-task form: its composer and 今すぐ始める are in the visible area (scrolled to, if need be).
     await until(() => evaluate(`(() => { const b = document.querySelector('.conductor-mode button:nth-child(2)'); if (!b) return false; if (b.getAttribute('aria-pressed') !== 'true') b.click(); return true; })()`), `${label}: the input switches to the form`);
     await until(() => evaluate(`!!document.querySelector('.main.home .compose textarea')`), `${label}: Home opens`);
     // Home's runner row grows once its data arrives (about 150ms after it opens): wait for the form's height to hold, so a

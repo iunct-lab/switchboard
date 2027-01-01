@@ -122,7 +122,8 @@ try {
   };
   // Home arrives on the conductor's box with its cards behind the band: the form is one switch away, the rows one press
   const toForm = `(() => { const b = document.querySelector('.conductor-mode button:nth-child(2)'); if (!b) return false; if (b.getAttribute('aria-pressed') !== 'true') b.click(); return true; })()`;
-  const openBand = `(() => { const b = document.querySelector('.home-band'); if (!b) return false; if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`;
+  // a phone held upright: Home's bands are behind the strip
+  const openBand = `(() => { const s = document.querySelector('.conductor-strip'); if (!s) return false; if (s.offsetHeight && s.getAttribute('aria-expanded') !== 'true') { s.click(); return false; } const b = document.querySelector('.home-band'); if (!b) return false; if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`;
   const nav = async (label: string, ready: string) => {
     await until(() => evaluate(`!!document.querySelector('nav button')`), "nav");
     await page(`button(document.querySelector('nav'), ${JSON.stringify(label)}).click()`);
@@ -402,7 +403,7 @@ try {
     await call("Page.navigate", { url: `${base}/task/${id}` });
     await until(() => evaluate(`!!document.querySelector('.composer textarea')`), "the Task's reply box");
   };
-  const rowSel = (title: string) => `[...document.querySelectorAll('.attn-group, .waiting-folded > div')].find((g) => g.querySelector('button.row .t')?.textContent === ${JSON.stringify(title)})`;
+  const rowSel = (title: string) => `[...document.querySelectorAll('.needs-row, .waiting-folded > div')].find((g) => g.querySelector('.needs-title, button.row .t')?.textContent === ${JSON.stringify(title)})`;
   const homeRow = async (title: string) => {
     await gotoBox("home");
     await until(() => evaluate(`!!(${rowSel(title)})`), `the Home row of ${title}`);
@@ -542,7 +543,7 @@ try {
   const sentLeave = received.length;
   await evaluate(`${rowSel(t5.title)}.querySelector('.preset-replies button').click()`);
   await until(() => evaluate(`${rowSel(t5.title)}?.querySelector('.preset-replies')?.innerText.includes('取り消す') ?? false`), "the wait with 取り消す before leaving Home");
-  await evaluate(`${rowSel(t5.title)}.querySelector('button.row').click()`);
+  await evaluate(`${rowSel(t5.title)}.querySelector('.needs-foot button').click()`);
   await until(() => received.length > sentLeave, "the runner got the reply of the press left behind");
   await Bun.sleep(UNDO_MS + 700);
   assert(received.length === sentLeave + 1 && received[sentLeave] === planText, `leaving Home during the wait: one message with X's text: ${received.slice(sentLeave).join(" | ")}`);
@@ -663,7 +664,8 @@ try {
   await press("Tab");
   await sleep();
   assert((await valueOf("home")) === "" && !(await evaluate(`!!document.querySelector('.preset-target input')`)), "Tab on an emptied box takes nothing after the text changed");
-  // 390 wide: with no room above the box the list lies over what is under it; 1280 wide keeps it above
+  // 390 wide: the list lies above the box while it fits under the band stuck to the top, and over what is under the box
+  // once the box is scrolled up to the band; 1280 wide keeps it above
   await gotoBox("home");
   await focusBox(boxOf("home"));
   assert(!(await evaluate(`!!document.querySelector('.preset-suggest.below')`)), "1280 wide: the list lies above the box");
@@ -671,7 +673,14 @@ try {
   await gotoBox("home");
   await focusBox(boxOf("home"));
   await sleep();
-  assert(await evaluate(`!!document.querySelector('.preset-suggest.below')`), "390 wide: the list lies below the box");
+  assert(await evaluate(`(() => { const list = document.querySelector('.preset-suggest'); const r = list.getBoundingClientRect(); return !list.classList.contains('below') && r.bottom <= document.querySelector(${JSON.stringify(boxOf("home"))}).getBoundingClientRect().top && r.top >= document.querySelector('.conductor-strip').getBoundingClientRect().bottom; })()`), "390 wide: the list lies above the box, under the band");
+  await page(`document.querySelector('.main.home').scrollTop += document.querySelector(${JSON.stringify(boxOf("home"))}).getBoundingClientRect().top - document.querySelector('.conductor-strip').getBoundingClientRect().bottom`);
+  // the side is chosen when the list opens: close it in a turn of its own, then open it again
+  await page(`document.activeElement.blur()`);
+  await sleep();
+  await focusBox(boxOf("home"));
+  await sleep();
+  assert(await evaluate(`!!document.querySelector('.preset-suggest.below')`), "390 wide: the list lies below the box once the box is up at the band");
   await sized(1280);
 
   // 7d. a press on the target field's frame (not the input) keeps the field and what was typed; coming back to the box after a

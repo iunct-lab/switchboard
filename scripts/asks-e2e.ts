@@ -1547,6 +1547,8 @@ stageOf(ci, 304);
       await shot(`context-card-open-${width}.png`);
       await call("Page.navigate", { url: `${base}/` });
       await until(() => evaluate(`!!document.querySelector('.home-band')`), "Home");
+      // a phone held upright: Home's bands are behind the strip
+      if (width === 390) await until(() => evaluate(`(() => { const s = document.querySelector('.conductor-strip'); if (!s) return false; if (s.getAttribute('aria-expanded') === 'true') return true; s.click(); return false; })()`), "the strip opens");
       await evaluate(`document.querySelector('.home-band').click()`);
       const row = `document.querySelector('.grid2 .needs-row[data-ask*="${id318}"]')`;
       await until(() => evaluate(`window.dispatchEvent(new Event('switchboard:show-all-needs')), !!${row}`), "#318's row on Home");

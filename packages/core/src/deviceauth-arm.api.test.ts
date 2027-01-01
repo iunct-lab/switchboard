@@ -98,6 +98,19 @@ const bareTask = async (prompt: string) => {
 };
 
 describe("arm: what the person does on the screen arms the Task it starts or answers", () => {
+  test("probe: a code before its URL is checked against the person's signal, and nothing is recorded", async () => {
+    await boot();
+    const t = await bareTask("login");
+    await until(() => core!.db.getTask(t.id)!.status === "done");
+    const probe = () => fetch(`${base}/api/tasks/${t.id}/device-auth`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ probe: true }) });
+    expect((await probe()).status).toBe(409);
+    // a probe adds no signal: the next one is refused as well
+    expect((await probe()).status).toBe(409);
+    expect((await screenPost(`/api/tasks/${t.id}/send`, { text: "続けてください" })).status).toBe(200);
+    expect((await probe()).status).toBe(200);
+    expect(await (await fetch(`${base}/api/tasks/${t.id}/device-auth`)).json()).toBeNull();
+  });
+
   test("answering a decision card, which starts a stage Task", async () => {
     await boot();
     const ask = (await asks()).find((a) => a.kind === "decision" && a.pbi?.number === 306)!;

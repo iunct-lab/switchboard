@@ -450,6 +450,7 @@ export const home = msgs({
   rulesNone: { ja: "指揮に「〜は朝だけ」のように言うと足せます", en: "Add one by telling the conductor, such as \"tell me of … in the morning only\"" },
   rulesDelete: { ja: "消す", en: "Remove" },
   // Home.tsx: the one line over the conversation; it opens the cards
+  stripAlert: { ja: "止まった定期実行かキューの詰まりがあります", en: "A schedule is stuck or the queue is stalled" },
   bandToday: { ja: "今日 {cost}", en: "Today {cost}" },
   bandStuck: { ja: "止まった定期実行 {n}", en: "Stuck schedules {n}" },
   bandStalled: { ja: "キューの詰まり", en: "Queue stalled" },

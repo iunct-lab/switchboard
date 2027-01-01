@@ -281,6 +281,15 @@ describe("checkMachine: item 2 catches a hole in the policy", () => {
     expect(by[1]!.ok).toBe(true);
   });
 
+  test("the work machine writing over or deleting a key of its own backlog/ is a hole: item 2 fails and names it", async () => {
+    const over = world({ holes: [{ principal: "machine", prefix: `backlog/${M}/` }] });
+    expect(byItem(await checkMachine(over.deps, over.input))[2]!.detail).toContain("backlog/ に条件の無い書き込み");
+    const gone = world();
+    const aws = gone.deps.aws;
+    gone.deps.aws = async (who, args, t) => (who.kind === "keys" && args[1] === "delete-object" && arg(args, "--key")?.startsWith("backlog/") ? ok() : aws(who, args, t));
+    expect(byItem(await checkMachine(gone.deps, gone.input))[2]!.detail).toContain("backlog/ のキーを削除できる");
+  });
+
   test("a temporary user without a tag that can write a proof is a hole: item 2 fails and names the user's case", async () => {
     const w = world({ holes: [{ principal: "untagged", prefix: "lease-proof/" }] });
     const by = byItem(await checkMachine(w.deps, w.input));

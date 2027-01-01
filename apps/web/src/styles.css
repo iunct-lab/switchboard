@@ -1376,6 +1376,48 @@ table.work-machines td:nth-child(2) { overflow-wrap: break-word; }
 .conductor-mode button[aria-pressed="true"] { border-color: var(--acc); background: var(--acc-soft); color: var(--acc-ink); font-weight: 600; }
 .conductor > .row.head { flex-wrap: wrap; }
 .conductor > .row.head h5 { margin-right: auto; }
+/* A phone held upright: one line (添付・欄・送る) until the box is used (Box's `data-engaged`). The field keeps its 16px. */
+@media (max-width: 767px) {
+  .conductor-box:not([data-engaged]) :is(.conductor-mode, .conductor-add-hint) { display: none; }
+  .conductor-box:not([data-engaged]) .composer { flex-wrap: nowrap; }
+  .conductor-box:not([data-engaged]) .composer .dropzone { flex: 1 1 0; }
+  .conductor-box:not([data-engaged]) .composer > button:not(.pri) { order: -1; }
+  .conductor-box:not([data-engaged]) .composer > button.pri { flex: none; }
+  .conductor-box:not([data-engaged]) textarea { display: block; box-sizing: border-box; height: 44px; padding-top: 10px; padding-bottom: 10px; overflow: hidden; resize: none; white-space: nowrap; }
+}
+/* A phone held upright: the conversation is what is drawn, and what waited above it (and Home's bands) stands one press
+   away, behind the strip stuck at the top. The section's children are `.main`'s own there, so `order` can put what the
+   strip holds right under it, and the box after all of it. */
+.conductor-strip, .ask-line, .conductor-jump { display: none; }
+@media (max-width: 767px) {
+  .main.home { gap: 8px; }
+  .conductor { display: contents; }
+  .conductor-strip { display: flex; position: sticky; top: -8px; z-index: 3; order: -2; flex: none; align-items: center; gap: 8px; height: 52px; margin: -8px -8px 0; padding: 4px 12px; background: var(--panel); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left; }
+  .conductor-strip-what { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .conductor-strip-what > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .conductor-strip-head { font-size: 12px; color: var(--ink3); }
+  .conductor-strip-head > b { color: var(--ink); }
+  .conductor-strip-alert { flex: none; color: var(--amber); }
+  .conductor-strip-fold { flex: none; color: var(--acc-ink); }
+  /* what is scrolled to from its top (the unread line, the direct form's switch) comes to rest below the strip */
+  .conductor-unread, .conductor-box.direct { scroll-margin-top: 56px; }
+  .conductor > :is(.row.head, .conductor-asks, .conductor-watch, .conductor-rules) { order: -1; }
+  .conductor-box, .conductor-box ~ * { order: 1; }
+  .main.home:not([data-digest]) > :not(.conductor, .home-no-ws),
+  .main.home:not([data-digest]) .conductor > :is(.row.head, .conductor-asks, .conductor-watch, .conductor-rules),
+  /* the conversation's end goes too: seen under what is open, it would count as read */
+  .main.home[data-digest] .conductor > :is(.conductor-log, .conductor-tail),
+  /* ↓ stands for it, but not over the direct form */
+  .conductor-latest:not(.direct) { display: none; }
+  .conductor-jump { display: flex; position: absolute; right: 0; bottom: calc(100% + 4px); align-items: center; justify-content: center; width: 40px; height: 44px; padding: 0; border-radius: 20px; background: var(--panel); box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+  .ask-line { display: flex; flex: none; align-items: center; gap: 6px; width: 100%; min-height: 44px; padding: 4px 0; background: transparent; border: 0; border-bottom: 1px solid var(--line2); border-radius: 0; text-align: left; }
+  .ask-line-title { flex: 1; min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .ask-line-new, .ask-line-fold { flex: none; }
+  .ask-line-new { font-size: 11px; color: var(--amber); font-weight: 600; }
+  .ask-line-fold { color: var(--ink3); }
+  .conductor-asks > .next-new { display: none; }
+  .ask-line[aria-expanded="false"] + .needs-row, .ask-line[aria-expanded="false"] + .next-new + .needs-row { display: none; }
+}
 /* The head of the conversation and the lines where it is parted: the words between two dashed rules. */
 .conductor-cut { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--ink3); text-align: center; }
 .conductor-cut::before, .conductor-cut::after { content: ""; flex: 1 1 8px; border-top: 1px dashed var(--line); }

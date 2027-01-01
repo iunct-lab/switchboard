@@ -171,6 +171,30 @@ export async function runDeviceAuth(argv: string[], env: Record<string, string |
     });
   };
 
+  // A code before any URL: asked of the daemon once, with no value in the request, so a refusal stops the command here
+  // and not at expiry. Nothing is shown or recorded; a URL that comes later goes through `sync` as before.
+  let probed = false;
+  const probe = () => {
+    if (failed || probed || sent || found.url) return;
+    probed = true;
+    posting = posting.then(async () => {
+      if (failed || sent) return;
+      const res = await call("POST", { probe: true }).catch(() => null);
+      const refusal = res?.status === 409 ? ((await res.json().catch(() => null)) as { error?: unknown } | null) : null;
+      if (refusal?.error === "not armed") {
+        notArmed = true;
+        failed = true;
+        stop();
+        return;
+      }
+      if (!res?.ok) {
+        failed = true;
+        io.err(`device-auth: 承認の確かめに失敗しました（${res ? `HTTP ${res.status}` : "接続できません"}）。コマンドを止めました。値を出さずに、何の承認が要るかを Task の会話で聞いて止めてください\n`);
+        stop();
+      }
+    });
+  };
+
   // Line by line, so a value is known before the line holding it is written; a line left open is written after a pause.
   const pump = async (stream: ReadableStream<Uint8Array>, write: (s: string) => void) => {
     const decoder = new TextDecoder();
@@ -184,6 +208,7 @@ export async function runDeviceAuth(argv: string[], env: Record<string, string |
       found.code ??= a.code;
       if (found.url && found.code) sync();
       else if (found.url && !sent && !aloneTimer) aloneTimer = setTimeout(sync, URL_ALONE_MS);
+      else if (found.code) probe();
       write(redact(text, [...withheld]));
     };
     for await (const chunk of stream) {

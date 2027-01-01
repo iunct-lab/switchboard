@@ -13,7 +13,7 @@ import { beginRestart } from "./helpers.ts";
  * in memory, and sends only H = sha256(S) to the screen (the pair URL). While the instance has S bound (a passkey-logged-in
  * person bound H), the PC asks `POST <instance>/api/work-machines/pickup` with S every few seconds, for 10 minutes at most,
  * and only when it was asked to connect. The answer is the bundle, once; it is written to the PC's 0600 files, the GitHub
- * login is made read-only, and the daemon starts again as a work machine (uplink.json, read at start). Nothing here logs a
+ * login is made read-only, and the daemon starts again as a work machine (uplink.json, read at start) once no Task runs. Nothing here logs a
  * value: the messages are labels, and a key never reaches a response, a log line or a note.
  */
 
@@ -22,6 +22,9 @@ export const CONNECT_POLL_MS = 5_000;
 export const CONNECT_LIMIT_MS = 10 * 60_000;
 /** One request's own limit: an instance that is stopped holds a request open, and the poll asks again after it. */
 const PICKUP_REQUEST_MS = 30_000;
+
+/** Where GitHub publishes its SSH host keys (no login needed). */
+const GITHUB_META_URL = "https://api.github.com/meta";
 
 /** What the PC asks the world for, injectable so the tests run fast and never touch GitHub, git or the real restart. */
 export interface WorkMachineConnectDeps {
@@ -62,6 +65,8 @@ interface Live {
 }
 
 const lives = new WeakMap<object, Live>();
+/** The restart that waits for the Tasks, per daemon. */
+const restartWaits = new WeakMap<object, ReturnType<typeof setInterval>>();
 
 type ConnectCtx = Pick<ServerContext, "cfg" | "db" | "opts" | "restarting" | "broadcast" | "performRestart" | "scheduler" | "stopped" | "selfdev">;
 
@@ -129,9 +134,23 @@ function parsePicked(v: unknown): PickedBundle | null {
   return o as PickedBundle;
 }
 
+/** GitHub's host keys as known_hosts lines, read over HTTPS; null when they cannot be read. */
+async function githubHostKeys(deps: Pick<WorkMachineConnectDeps, "fetch">): Promise<string[] | null> {
+  const r = await deps.fetch(GITHUB_META_URL, { signal: AbortSignal.timeout(PICKUP_REQUEST_MS) }).catch(() => null);
+  if (!r?.ok) return null;
+  const meta = (await r.json().catch(() => null)) as { ssh_keys?: unknown } | null;
+  if (!Array.isArray(meta?.ssh_keys)) return null;
+  const keys = meta.ssh_keys.filter((k): k is string => typeof k === "string" && /^(ssh|ecdsa)-[\w-]+ [A-Za-z0-9+/=]+$/.test(k));
+  return keys.length ? keys.map((k) => `github.com ${k}`) : null;
+}
+
 /** The poll: 404 (not bound yet, or already picked) and the instance being stopped (502, 504, no answer) are waited through. */
 async function pollPickup(sc: ConnectCtx, deps: WorkMachineConnectDeps, l: Live): Promise<void> {
   try {
+    // read before the pickup, which hands the keys over only once: a PC that cannot read them leaves the keys on the instance
+    const hostKeys = await githubHostKeys(deps);
+    if (l.cancelled) return;
+    if (!hostKeys) return fail(l, `GitHub の host key を読めない（${GITHUB_META_URL}）`);
     while (!l.cancelled && !sc.stopped) {
       if (Date.now() >= l.until) return fail(l, "10 分たっても受け取れなかった（インスタンスで結ぶ操作が無かった、または期限が切れた）");
       const r = await deps.fetch(`${l.instanceUrl}/api/work-machines/pickup`, {
@@ -144,7 +163,7 @@ async function pollPickup(sc: ConnectCtx, deps: WorkMachineConnectDeps, l: Live)
       if (r?.status === 200) {
         const bundle = parsePicked(await r.json().catch(() => null));
         if (!bundle) return fail(l, "インスタンスの答えの形が違う");
-        l.installing = install(sc, deps, l, bundle);
+        l.installing = install(sc, deps, l, bundle, hostKeys);
         return await l.installing;
       }
       if (r && r.status !== 404 && r.status !== 502 && r.status !== 504) return fail(l, `インスタンスが ${r.status} を返した`);
@@ -161,7 +180,7 @@ async function pollPickup(sc: ConnectCtx, deps: WorkMachineConnectDeps, l: Live)
  * fails, or 外れる pressed meanwhile, puts the clones' origin and core.sshCommand back and removes the folder: the keys do not
  * stay on a PC that is not connected, and no clone is left pointing at a key that is gone.
  */
-async function install(sc: ConnectCtx, deps: WorkMachineConnectDeps, l: Live, b: PickedBundle): Promise<void> {
+async function install(sc: ConnectCtx, deps: WorkMachineConnectDeps, l: Live, b: PickedBundle, hostKeys: string[]): Promise<void> {
   const home = sc.cfg.home;
   const dir = workDirOf(home);
   // the clones as they were, kept here too: a 外れる pressed meanwhile has removed the file before this run goes on
@@ -183,7 +202,7 @@ async function install(sc: ConnectCtx, deps: WorkMachineConnectDeps, l: Live, b:
     }
     writeSecretFile(join(dir, CLONES_FILE), JSON.stringify(before));
     if (l.cancelled) return await abort("");
-    const forge = await applyReadOnlyForge({ home, repos: clones, keys: b.deployKeys, git: deps.git, gh: deps.gh });
+    const forge = await applyReadOnlyForge({ home, repos: clones, keys: b.deployKeys, hostKeys, git: deps.git, gh: deps.gh });
     if (l.cancelled) return await abort("");
     if (!forge.ok) return await abort(`読むだけの GitHub の設定（${forge.label}）`);
     const status = await deps.ghStatus();
@@ -194,7 +213,7 @@ async function install(sc: ConnectCtx, deps: WorkMachineConnectDeps, l: Live, b:
     return await abort(`作業マシンの設定を書けなかった（${(e as NodeJS.ErrnoException).code ?? "error"}）`);
   }
   lives.delete(sc);
-  if (!deps.restart()) sc.scheduler.note(`作業マシン ${b.machine} につながった。動いている Task が空いたら、デーモンを起動し直す（作業マシンとして動くのは起動し直した後）`);
+  if (!restartWhenIdle(sc, deps)) sc.scheduler.note(`作業マシン ${b.machine} につながった。動いている Task が空いたら、デーモンを起動し直す（作業マシンとして動くのは起動し直した後）`);
 }
 
 /** The clones of this PC that are registered to one of the bundle's repositories (their origin is set to the read-only key). */
@@ -263,6 +282,9 @@ function fail(l: Live, reason: string): void {
  * from the connect (log in again with `gh auth login` to write from it).
  */
 export async function disconnect(sc: ConnectCtx): Promise<{ state: "none" }> {
+  // a restart that waits from before must not come before the clones are back and the keys gone; this asks for its own below
+  clearInterval(restartWaits.get(sc));
+  restartWaits.delete(sc);
   const l = lives.get(sc);
   lives.delete(sc);
   if (l) {
@@ -270,8 +292,25 @@ export async function disconnect(sc: ConnectCtx): Promise<{ state: "none" }> {
     await l.installing?.catch(() => undefined); // it puts the clones back itself when it sees the cancel
   }
   await leaveFolder(sc.cfg.home, connectDepsOf(sc));
-  if (!connectDepsOf(sc).restart()) sc.scheduler.note("作業マシンの外れた状態に戻すため、デーモンを起動し直す。動いている Task が空いたら起動し直す");
+  if (!restartWhenIdle(sc, connectDepsOf(sc))) sc.scheduler.note("作業マシンの外れた状態に戻すため、デーモンを起動し直す。動いている Task が空いたら起動し直す");
   return { state: "none" };
+}
+
+/**
+ * Restarts now, or else asks again every `pollMs` until it can, and restarts once. False when it did not restart now. One
+ * wait per daemon: an ask while one waits joins it. It holds no new starts, and does not restart while a connect waits for
+ * its pickup (the one-time secret is in memory only).
+ */
+function restartWhenIdle(sc: ConnectCtx, deps: Pick<WorkMachineConnectDeps, "restart" | "pollMs">): boolean {
+  if (restartWaits.has(sc)) return false;
+  if (deps.restart()) return true;
+  const timer = setInterval(() => {
+    if (!sc.stopped && (lives.get(sc)?.state === "waiting" || !deps.restart())) return;
+    clearInterval(timer);
+    restartWaits.delete(sc);
+  }, deps.pollMs);
+  restartWaits.set(sc, timer);
+  return false;
 }
 
 /** A restart the daemon starts itself, as `POST /api/daemon/restart` does without force; false while a Task runs or it restarts. */

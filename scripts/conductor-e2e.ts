@@ -8,7 +8,10 @@
  * leads to its Task; the end of that Task comes as a card that opens the Task and puts its id ahead of the words being
  * written, sending nothing until the person does, and then the words reach that Task; a long, a failed and an asking
  * result fit a phone; the conductor is in neither `GET /api/tasks` nor the list; earlier messages are read on demand; a
- * refusal is said under the box; the cards are not drawn until the band is pressed; the input switches to the form that
+ * refusal is said under the box; on a phone held upright (390×664) the box is one line until a finger opens it, stays
+ * open over words or a file not sent and closes on a press outside, which still reaches what was pressed; the cards are
+ * not drawn until the band is pressed; on a phone held upright the conversation is what Home shows (on the unread line,
+ * else at its end) and what waits above it on a PC is behind the strip, one line a question, which reads nothing; the input switches to the form that
  * starts a Task directly, with the same words; and at 390px nothing runs off the side, the band is one line and the box
  * stands above the lower bands. The head of the conversation says since when it goes on and how many messages it holds;
  * after a context over the set size a line says how many exchanges went over to the new session. A reply, a result, a
@@ -24,7 +27,7 @@
  * its conversation, read back to the first message, and the ended PBIs, the last ten of them. It is copied again and read
  * by a daemon that decides and sends nothing. The screens of this run hold what was really said.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -44,6 +47,8 @@ let workspaceId = "";
 let aboutPbi = 0;
 let starts = 0;
 let turns = 0;
+// the head of what each process was started with, to name what ran when a scene that takes no turn took one
+const heads: string[] = [];
 // what each of the conductor's processes was started with, and the end of a reply held open
 const handed: StartOptions[] = [];
 let finish: (() => void) | undefined;
@@ -65,6 +70,7 @@ const conductorReply = (message: string): AgentEvent[] => {
   if (message.includes("進めて")) return [say(`進めます。\n${op({ op: "stage", workspaceId, issue: aboutPbi, do: "advance", text: "PBI を進める" })}`)];
   return [say(`受け取りました。workspace demo で Task を始めます。\n${op({ op: "start", workspaceId, text: "体重のグラフに目標の線を引く" })}${op({ op: "send", taskId: "tk_none", text: "x" })}`)];
 };
+const LONG_COMMAND = Array.from({ length: 6 }, (_, i) => `rm -r build/step-${i + 1} --the-${i + 1}th-line-of-the-command`).join("\n");
 const adapter: RunnerAdapter = {
   id: "claude",
   permissionModes: ["auto", "plan"].map((value) => ({ value, label: value, description: value })),
@@ -72,6 +78,7 @@ const adapter: RunnerAdapter = {
   detect: async () => ({ available: true }),
   start(opts, emit) {
     starts++;
+    heads.push(opts.prompt.slice(0, 80));
     let exit!: (code: number | null) => void;
     const exited = new Promise<number | null>((r) => (exit = r));
     if (opts.cwd === join(home, "conductor")) handed.push(opts);
@@ -83,6 +90,8 @@ const adapter: RunnerAdapter = {
       // a stage Task told to stay at work: its turn does not end
       if (opts.cwd !== join(home, "conductor") && opts.prompt.includes("そのまま実行中にして")) return;
       if (opts.prompt === "ask") return void emit({ t: "permission.ask", id: "p1", kind: "write", tool: "Write", input: { file_path: "src/a.ts" }, detail: "write src/a.ts" });
+      // an approval whose words do not fit one line: the phone's line has to open them whole
+      if (opts.prompt === "ask-long") return void emit({ t: "permission.ask", id: "p1", kind: "exec", tool: "Bash", input: { command: LONG_COMMAND }, detail: LONG_COMMAND });
       if (opts.cwd === join(home, "conductor") && opts.prompt.includes("長く考える")) return void (finish = () => { emit({ t: "session.end", status: "ok", summary: "ok" }); exit(0); });
       // the Task the conductor starts answers with a conclusion; a turn's summary is its last reply, as a runner's is
       const reply = opts.cwd === join(home, "demo") && opts.prompt.includes("体重のグラフ") ? CONCLUSION : "ok";
@@ -130,8 +139,9 @@ async function endTen(): Promise<void> {
     const look = i % 3 === 0 ? `\n- [ ] 2. 3 日使って足りる（利用者確認: 昇格の後 3 日）` : "";
     const pbi = (await make(`PBI: 終わった話 ${i} <b>太字</b> ${"abcdefgh".repeat(12)}`, `## 到達点 / 受け入れ条件\n\n- [x] 1. 一覧に出る（検証: API テスト）${look}\n\n## 結果\n\n- 残したもの: なし\n`, "pbi")).number;
     const task = (await make(`Task: 作る ${i}`, "x", "task", pbi)).number;
-    // the last one has a stage Task on record (no turn is run for it); the others have none
-    if (i === REPORTED) core.db.insertTask({ ...core.db.listTasks().find((t) => t.status === "done" && !t.stage)!, id: STAGE_TASK, title: "終わった話を実装した Task", workspaceId, stage: { action: "complete", issue: pbi }, scheduleId: null });
+    // The last one has a stage Task on record; the others have none. It has no runner session, so no turn is run for it: its
+    // PBI is still open for a moment here, and the daemon's sweep wakes a stopped stage Task that has a session.
+    if (i === REPORTED) core.db.insertTask({ ...core.db.listTasks().find((t) => t.status === "done" && !t.stage)!, id: STAGE_TASK, title: "終わった話を実装した Task", workspaceId, stage: { action: "complete", issue: pbi }, scheduleId: null, runnerSessionId: null });
     for (const n of [task, pbi]) await post(`/api/backlog/${n}`, { workspaceId, state: "CLOSED" }, "PATCH");
   }
 }
@@ -257,8 +267,12 @@ try {
     return { line: want.line, exchanges: want.said.length, events: core.db.listEvents(core.db.conductorTask()!.id).length, pages };
   };
 
+  // the page is gone before anything is recorded, or it would still mark that read
+  const away = async () => { await call("Page.navigate", { url: "about:blank" }); await until(() => evaluate(`location.href === 'about:blank'`), "the page closed"); await Bun.sleep(300); };
+
   // (h) ten PBIs that ended: one closed line; opened, all of them in the order they ended, four parts each, and no turn
   const ended = async () => {
+    await away();
     const before = { ledger: ledger(), starts };
     await (args.db ? endTenOfCopy() : endTen());
     const own = await until(async () => (await get<{ taskId: string | null }>("/api/conductor")).taskId, "(h) the conductor");
@@ -308,7 +322,7 @@ try {
       await click(link, `(h) ${name} the Task link`);
       await until(() => evaluate(`location.pathname === ${JSON.stringify(`/task/${worked.workedBy[0]!.taskId}`)} && !!document.querySelector('.main.task')`), `(h) ${name} the Task the report names`);
     }
-    assert(ledger() === before.ledger && starts === before.starts, "(h) the reports took a turn");
+    assert(ledger() === before.ledger && starts === before.starts, `(h) the reports took a turn: started ${JSON.stringify(heads.slice(before.starts))}, ledger rows +${ledger() - before.ledger}`);
     return { reports: made.length, looks: made.filter((m) => m.look.length).length };
   };
   if (args.db) {
@@ -360,6 +374,7 @@ try {
 
   // (c) the button answers: the tool approval goes on
   const approval = (await mine()).find((a) => a.kind === "approval")!;
+  const approvedOnPc = approval.id;
   await click(`[...document.querySelectorAll('.conductor [data-needs="${approval.id}"] button, .conductor [data-ask="${approval.id}"] button')].find((x) => x.textContent.startsWith('承認して続行'))`, "(c) 承認");
   await until(async () => (await get<AskList>("/api/asks")).asks.every((a) => a.id !== approval.id || a.state === "answered" || a.state === "resolved"), "(c) answered");
   await until(async () => (await conversation()).head === "あなたを待っている問い 11 件", "(c) count moves");
@@ -481,6 +496,287 @@ try {
   await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent.startsWith('Home'))`, "Home");
   await until(() => evaluate(`document.querySelector('.conductor-mode button:nth-child(1)')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('.compose')`), "(e2) starts on the conductor");
 
+  /** The strip opened or closed on a phone, if it is not already. */
+  const digest = (open: boolean) => until(() => evaluate(`(() => { const s = document.querySelector('.conductor-strip'); if (!s) return false; if (s.getAttribute('aria-expanded') === '${open}') return true; s.click(); return false; })()`), `the strip ${open ? "opens" : "closes"}`);
+  /** A finger on the middle of what the expression names, where it stands now: the click is the browser's, not the element's own. */
+  const tap = async (js: string, label: string) => {
+    const at = await until(() => evaluate<{ x: number; y: number } | null>(`(() => { const el = ${js}; if (!el || el.disabled || !el.checkVisibility()) return null; const b = el.getBoundingClientRect(); const x = b.x + b.width / 2, y = b.y + b.height / 2; const on = document.elementFromPoint(x, y); return el === on || el.contains(on) ? { x, y } : null; })()`), `${label}: nothing to press`);
+    await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+    await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+
+  // (p) a phone held upright: the conversation is what Home shows, and what waits on the person is one press away, behind
+  // the strip. Twelve questions (a tool approval among them) and words not read
+  {
+    const readNow = () => get<{ unread: number }>("/api/conductor");
+    const nudged = () => get<{ unread: number }>("/api/conductor/nudges");
+    const toEnd = () => evaluate(`(() => { const m = document.querySelector('.main.home'); m.scrollTop = m.scrollHeight; })()`);
+    const stop = async (title: string) => {
+      const t = await create(title, title);
+      core.tasks.recordStop(t.id, { id: "q", op: "方式を選ぶ", target: "x", reason: "decision", safety: "unknown", evidence: `${title}: どちらの方式にするか。とても長い識別子 ${"abcdefgh".repeat(12)} を含む`, state: "waiting", conditions: [], actions: [] }, "runner");
+    };
+    assert((await mine()).length === 11, `(p) ${(await mine()).length} questions before the scene`);
+    await create("長い命令の承認を待つ Task", "ask-long");
+    await until(async () => (await mine()).length === 12, "(p) twelve questions");
+
+    await size(390, 664, true);
+    await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await call("Page.navigate", { url: `${base}/` });
+    await until(() => evaluate(`!!document.querySelector('.conductor-log .msg')`), "(p) Home");
+    await until(async () => (await readNow()).unread === 0, "(p) read to start with");
+    await away();
+    for (const n of [1, 2]) core.tasks.record(conductor, { t: "conduct.result", op: "answer", ok: true, text: `読んでいない結果 ${n}。${"記録の中身を読む。".repeat(60)}` });
+    await call("Page.navigate", { url: `${base}/` });
+    const view = () => evaluate<{ strip: { top: number; bottom: number; text: string; open: string; alert: boolean }; box: number; line: number | null; top: number; log: boolean; tail: boolean; ahead: boolean }>(`(() => { const s = document.querySelector('.conductor-strip'); if (!s) return null; const r = s.getBoundingClientRect(); const main = document.querySelector('.main.home'); const box = document.querySelector('.conductor-box').getBoundingClientRect();
+      const tail = document.querySelector('.conductor-tail'); const line = document.querySelector('.conductor-log > .conductor-unread');
+      return { strip: { top: r.top - main.getBoundingClientRect().top, bottom: r.bottom, text: s.textContent, open: s.getAttribute('aria-expanded'), alert: !!s.querySelector('.conductor-strip-alert') }, box: box.top, line: line ? line.getBoundingClientRect().top : null, top: main.scrollTop,
+        log: document.querySelector('.conductor-log').checkVisibility(), tail: tail.checkVisibility() && tail.getBoundingClientRect().bottom <= box.top + 1, ahead: ['.conductor-asks', '.home-band', '.conductor > .row.head'].some((x) => document.querySelector(x)?.checkVisibility()) }; })()`);
+    const arrived = await until(async () => { const v = await view(); return v && v.line !== null && v.line - v.strip.bottom < 20 ? v : null; }, "(p) the view starts on the unread line");
+    const height = Math.round(arrived.box - arrived.strip.bottom);
+    assert(height >= 332 && arrived.line! >= arrived.strip.bottom && arrived.log && !arrived.ahead && Math.abs(arrived.strip.top) <= 1, `(p) on arriving: the conversation is ${height}px ${JSON.stringify(arrived)}`);
+    const counts = async () => `（未読 ${(await nudged()).unread}・あなた待ち ${(await mine()).length}）`;
+    await until(async () => (await view()).strip.text.includes(await counts()), "(p) the strip's counts");
+    const named = await evaluate<string>(`document.querySelector('.conductor-strip-top').textContent`);
+    assert(named && arrived.strip.open === "false" && !arrived.strip.alert, `(p) the strip ${JSON.stringify({ named, ...arrived.strip })}`);
+    await shot("phone-strip-shut");
+
+    // opening and closing the strip alone reads nothing, though what it holds is scrolled to its end
+    const unread = (await readNow()).unread;
+    const badge = () => evaluate<string>(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent.startsWith('Home')).querySelector('.badge')?.textContent ?? ''`);
+    await until(async () => (await badge()) !== "", "(p) the tab's number");
+    const numbered = await badge();
+    await tap(`document.querySelector('.conductor-strip')`, "(p) the strip");
+    await until(async () => (await view()).strip.open === "true", "(p) open");
+    await toEnd();
+    await Bun.sleep(500);
+    await tap(`document.querySelector('.conductor-strip')`, "(p) the strip again");
+    await until(async () => (await view()).strip.open === "false", "(p) closed");
+    await Bun.sleep(500);
+    assert((await readNow()).unread === unread && unread === 2 && (await badge()) === numbered, `(p) read by opening the strip: ${(await readNow()).unread} of ${unread}, tab ${await badge()} of ${numbered}`);
+
+    // what stood above the conversation is all behind the strip, and closing comes back to the same place in it
+    await tap(`[...document.querySelectorAll('.scope-band.bottom .scope-chip')].find((x) => x.textContent.startsWith('demo'))`, "(p) the Workspace's chip");
+    await evaluate(`document.querySelector('.main.home').scrollTop += 90`);
+    await Bun.sleep(200);
+    const place = (await view()).top;
+    assert(place > 0, `(p) not in the middle of the conversation: ${place}`);
+    await tap(`document.querySelector('.conductor-strip')`, "(p) open in the middle");
+    await until(async () => { const v = await view(); return v.strip.open === "true" && !v.log && v.top === 0; }, "(p) in the conversation's place");
+    const button = (text: string) => `[...document.querySelectorAll('.conductor > .row.head button')].find((x) => x.textContent === '${text}')`;
+    const held = { questions: "document.querySelector('.conductor-asks .ask-line')", watch: "document.querySelector('.conductor-watch button')", rules: "document.querySelector('.conductor-rules')", band: "document.querySelector('.home-band')", copy: button("全部コピー"), topic: button("新しい話を始める"), workspace: "document.querySelector('.ws-band button:last-of-type')" };
+    for (const [name, js] of Object.entries(held)) {
+      const hit = await evaluate<boolean>(`(() => { const el = ${js}; if (!el?.checkVisibility()) return false; el.scrollIntoView({ block: 'center' }); const b = el.getBoundingClientRect(); const on = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); return el === on || el.contains(on); })()`);
+      assert(hit, `(p) ${name} cannot be reached and pressed in the open strip`);
+    }
+    await evaluate(`document.querySelector('.home-band').scrollIntoView({ block: 'end' })`);
+    await shot("phone-strip-bottom");
+    await evaluate(`document.querySelector('.main.home').scrollTop = 0`);
+    await shot("phone-strip-open");
+    const fit = await evaluate<number>(`(() => { const main = document.querySelector('.main.home'); return Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth); })()`);
+    assert(fit <= 0, `(p) the open strip runs off the side by ${fit}`);
+    await tap(`document.querySelector('.conductor-strip')`, "(p) close");
+    await until(async () => (await view()).strip.open === "false", "(p) closed again");
+    assert((await view()).top === place, `(p) back at ${(await view()).top}, was ${place}`);
+    await tap(`[...document.querySelectorAll('.scope-band.bottom .scope-chip')].find((x) => x.textContent.startsWith('すべて'))`, "(p) every Workspace again");
+
+    // each question is one line until it is pressed, and the card it opens is the one there was
+    await digest(true);
+    const lines = () => evaluate<{ n: number; sum: number; span: number; heights: number[]; buttons: number }>(`(() => { const all = [...document.querySelectorAll('.conductor-asks > .ask-line')].map((n) => n.getBoundingClientRect());
+      return { n: all.length, sum: Math.round(all.reduce((s, r) => s + r.height, 0)), span: Math.round(all.at(-1).bottom - all[0].top), heights: all.map((r) => Math.round(r.height)), buttons: [...document.querySelectorAll('.conductor-asks > .needs-row button')].filter((b) => b.checkVisibility()).length }; })()`);
+    const shutLines = await lines();
+    assert(shutLines.n === 10 && shutLines.span <= 1000 && shutLines.heights.every((h) => h >= 44 && h <= 64) && shutLines.buttons === 0, `(p) the ten lines ${JSON.stringify(shutLines)}`);
+    const approval = (await mine()).find((a) => a.kind === "approval")!;
+    const line = (id: string) => `document.querySelector('.conductor-asks > .ask-line[data-line="${id}"]')`;
+    const card = (id: string) => `document.querySelector('.conductor-asks > .needs-row[data-needs="${id}"], .conductor-asks > .needs-row[data-ask="${id}"]')`;
+    const approve = `[...${card(approval.id)}.querySelectorAll('button')].find((x) => x.textContent.startsWith('承認して続行'))`;
+    assert(await evaluate(`!!(${approve}) && !(${approve}).checkVisibility()`), "(p) a button of the approval before its line is opened");
+    await evaluate(`${line(approval.id)}.scrollIntoView({ block: 'center' })`);
+    await tap(line(approval.id), "(p) the approval's line");
+    const whole = await until(() => evaluate<{ text: string; cut: number; shown: boolean } | null>(`(() => { const pre = ${card(approval.id)}.querySelector('.approval-detail'); return pre?.checkVisibility() ? { text: pre.textContent, cut: Math.max(pre.scrollHeight - pre.clientHeight, pre.scrollWidth - pre.clientWidth), shown: (${approve}).checkVisibility() } : null; })()`), "(p) the approval's card");
+    assert(LONG_COMMAND.split("\n").every((l) => whole.text.includes(l)) && whole.cut <= 0 && whole.shown, `(p) the approval is not whole ${JSON.stringify(whole)}`);
+    await evaluate(`${card(approval.id)}.scrollIntoView({ block: 'center' })`);
+    await shot("phone-strip-approval");
+    // answered from the opened card, it is recorded as the one answered on the PC's card was (scene c)
+    const answered = (id: string) => until(() => core.db.sqlite.query("SELECT * FROM ask_answers WHERE id = ?").get(id) as { result: string | null; failure: string | null } | null, `(p) the answer of ${id}`);
+    const shape = (r: { result: string | null; failure: string | null }) => JSON.stringify({ failure: r.failure, result: r.result && Object.keys(JSON.parse(r.result)).sort() });
+    await tap(approve, "(p) 承認");
+    const onPhone = await answered(approval.id);
+    assert(shape(onPhone) === shape(await answered(approvedOnPc)), `(p) approvals recorded ${shape(onPhone)} / ${shape(await answered(approvedOnPc))}`);
+    const words = (await mine()).filter((x) => x.kind === "stop" && x.answers.includes("text")).slice(0, 2);
+    // the answered one leaves the list first: a finger on a line that is about to move lands on another
+    await until(() => evaluate(`!${line(approval.id)} && !!${line(words[0]!.id)}`), "(p) the line of a stop");
+    await evaluate(`${line(words[0]!.id)}.scrollIntoView({ block: 'center' })`);
+    await tap(line(words[0]!.id), "(p) a stop's line");
+    await until(() => evaluate(`${line(words[0]!.id)}.getAttribute('aria-expanded') === 'true'`), "(p) the stop's line opens");
+    await until(() => evaluate(`(() => { const a = ${card(words[0]!.id)}?.querySelector('textarea'); if (!a?.checkVisibility()) return false; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(a, '前者で'); a.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`), "(p) the box of the opened card");
+    await click(`[...${card(words[0]!.id)}.querySelectorAll('button')].find((x) => x.textContent === '返信して続ける' || x.textContent === '回答する')`, "(p) reply");
+    await post("/api/asks/answer", { id: words[1]!.id, answer: { kind: "text", text: "前者で" }, seenHeads: words[1]!.grantHeads });
+    assert(shape(await answered(words[0]!.id)) === shape(await answered(words[1]!.id)), "(p) the words are recorded otherwise than the same answer");
+    await digest(false);
+
+    // the ↓ goes to the conversation's end, which reads it; with nothing unread the view starts there
+    await tap(`document.querySelector('.conductor-jump')`, "(p) ↓");
+    await until(async () => (await view()).tail && (await readNow()).unread === 0, "(p) read at the end");
+    await until(() => evaluate(`!document.querySelector('.conductor-jump')`), "(p) the ↓ goes at the end");
+    await away();
+    await call("Page.navigate", { url: `${base}/` });
+    await until(async () => { const v = await view(); return v && v.tail && v.line === null && v.top > 0; }, "(p) nothing unread: not at the conversation's end");
+    await shot("phone-strip-read");
+    await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await size(1280, 900, false);
+    // as many questions as before the scene
+    for (const title of ["帯の後の Task 1", "帯の後の Task 2"]) await stop(title);
+    await until(async () => (await mine()).length === 11, `(p) ${(await mine()).length} questions after the scene`);
+    console.log(JSON.stringify({ conversation: height, lines: shutLines }));
+  }
+
+  // (f) a phone held upright, the browser's toolbars showing: the box is one line until it is used, and a finger opens it
+  await size(390, 664, true);
+  await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await call("Page.navigate", { url: `${base}/` });
+  await until(async () => (await conversation()).asks === 10, "(f) short phone");
+  const inField = (s: string) => `document.querySelector('.conductor-box ${s}')`;
+  const field = inField("textarea"), attachButton = inField(".composer > button:not(.pri)"), sendButton = inField(".composer > button.pri");
+  const directButton = inField(".conductor-mode button:nth-child(2)"), wordsButton = inField(".conductor-mode button:nth-child(1)");
+  const boxNow = () => evaluate<{ open: boolean; height: number; field: number; font: number; modes: boolean; row: boolean }>(`(() => { const box = document.querySelector('.conductor-box');
+    const [a, f, s] = [${attachButton}, ${field}, ${sendButton}].map((n) => n.getBoundingClientRect());
+    return { open: box.hasAttribute('data-engaged'), height: box.getBoundingClientRect().height, field: f.height, font: parseFloat(getComputedStyle(${field}).fontSize), modes: [${wordsButton}, ${directButton}].every((n) => n.checkVisibility()),
+      row: a.right <= f.left && f.right <= s.left && Math.max(a.top, f.top, s.top) < Math.min(a.bottom, f.bottom, s.bottom) }; })()`);
+  // a press outside closes a little after the finger is lifted: waited past it before saying the box stayed open
+  const outside = async () => {
+    await tap(`document.querySelector('.conductor-span > span')`, "(f) outside");
+    await Bun.sleep(400);
+  };
+  const shut = async (label: string) => {
+    const b = await until(async () => { const now = await boxNow(); return now.open ? null : now; }, `(f) ${label}: the box does not close`);
+    assert(b.height <= 64 && !b.modes && b.row && b.font >= 16, `(f) ${label} ${JSON.stringify(b)}`);
+    return b;
+  };
+  const opened = async (label: string) => {
+    await tap(field, label);
+    const b = await until(async () => { const now = await boxNow(); return now.open ? now : null; }, `(f) ${label}: the box does not open`);
+    assert(b.modes && b.field > 50, `(f) ${label} ${JSON.stringify(b)}`);
+  };
+  // the conversation's head line is brought into view for the presses outside the box
+  const toHead = () => evaluate(`document.querySelector('.conductor-span').scrollIntoView({ block: 'center' })`);
+  await toHead();
+  await shut("on arriving");
+  await shot("phone-short-shut");
+  await opened("pressed");
+  await shot("phone-short-open");
+  await call("Input.insertText", { text: "書きかけ" });
+  await outside();
+  assert((await boxNow()).open, "(f) the box closed over words not sent");
+  await type(".conductor-box textarea", "");
+  await outside();
+  await shut("emptied, then pressed outside");
+  // pressed again before it would close: it stays open under the finger
+  await opened("before a quick return");
+  const points = await evaluate<Array<{ x: number; y: number }>>(`[document.querySelector('.conductor-span > span'), ${field}].map((n) => { const b = n.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })`);
+  for (const at of points) {
+    await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+    await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  }
+  await Bun.sleep(400);
+  assert((await boxNow()).open, "(f) the box closed over a field pressed again at once");
+  await outside();
+  await shut("after the quick return");
+  // a swipe over the conversation closes it and leaves the focus in the field: pressed again, the field opens it
+  await opened("before a swipe");
+  const swipe = await evaluate<{ x: number; y: number }>(`(() => { const b = document.querySelector('.main.home').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + 200 }; })()`);
+  await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [swipe] });
+  for (const up of [20, 40, 60]) await call("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: swipe.x, y: swipe.y - up }] });
+  // held before it is lifted, and waited until nothing moves: a press on a view still gliding only stops it
+  await Bun.sleep(200);
+  await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await shut("swiped");
+  await until(async () => { const top = () => evaluate<number>(`document.querySelector('.main.home').scrollTop`); const was = await top(); await Bun.sleep(150); return (await top()) === was; }, "(f) the swipe comes to rest");
+  assert(await evaluate(`document.activeElement === ${field}`), "(f) the swipe took the focus from the field");
+  await opened("pressed again with the focus still in it");
+  await toHead();
+  await outside();
+  await shut("after the swipe");
+  // a file keeps it open as words do, and 添付 is pressed where it stands, shut or just opened
+  await evaluate(`(() => { window.__picked = 0; document.querySelector('.conductor-box input[type=file]').addEventListener('click', (e) => { window.__picked++; e.preventDefault(); }); })()`);
+  const picked = (n: number, label: string) => until(() => evaluate(`window.__picked === ${n}`), `(f) ${label}: 添付 does not reach the file picker`);
+  await tap(attachButton, "(f) 添付 shut");
+  await picked(1, "shut");
+  await opened("for 添付");
+  await tap(attachButton, "(f) 添付 opened");
+  await picked(2, "opened");
+  writeFileSync(join(home, "memo.txt"), "memo");
+  const { root } = await call("DOM.getDocument", {});
+  const { nodeId } = await call("DOM.querySelector", { nodeId: root.nodeId, selector: ".conductor-box input[type=file]" });
+  await call("DOM.setFileInputFiles", { nodeId, files: [join(home, "memo.txt")] });
+  await until(() => evaluate(`!!${inField(".attach-chip")}`), "(f) the file");
+  await toHead();
+  await outside();
+  assert((await boxNow()).open, "(f) the box closed over a file not sent");
+  await tap(inField(".attach-chip .x"), "(f) the file off");
+  await until(() => evaluate(`!${inField(".attach-chip")}`), "(f) the file is off");
+  await outside();
+  await shut("the file off, then pressed outside");
+  // the switch, just opened
+  await opened("for the switch");
+  await tap(directButton, "(f) Task を直接始める");
+  await until(() => evaluate(`${directButton}.getAttribute('aria-pressed') === 'true' && !!document.querySelector('.compose textarea')?.checkVisibility()`), "(f) the switch to the form");
+  // over the form the ↓ is not drawn: 「会話の最新へ」 stands behind the strip, and comes back to the conversation's end
+  await evaluate(`document.querySelector('.main.home').scrollTo(0, 0)`);
+  await tap(`document.querySelector('.conductor-strip')`, "(f) the strip over the form");
+  await tap(`document.querySelector('.conductor-latest')`, "(f) 会話の最新へ over the form");
+  await until(() => evaluate(`(() => { const log = document.querySelector('.conductor-log'), main = document.querySelector('.main.home'); return !main.dataset.digest && log.checkVisibility() && Math.abs(log.getBoundingClientRect().bottom - main.getBoundingClientRect().bottom) < 20; })()`), "(f) the conversation's end over the form");
+  await evaluate(`${wordsButton}.scrollIntoView({ block: 'center' })`);
+  await tap(wordsButton, "(f) 指揮に渡す");
+  // not in use, so the press on the PC below is what opens it
+  await until(() => evaluate(`${field}.checkVisibility()`), "(f) the field is back");
+  await toHead();
+  await outside();
+  await shut("before turning");
+  // turned on its side with the strip open, what was being read stays in view
+  await evaluate(`(() => { const main = document.querySelector('.main.home'); main.scrollTo(0, main.scrollHeight); })()`);
+  await Bun.sleep(100);
+  await digest(true);
+  await size(844, 390, true);
+  await until(() => evaluate(`!document.querySelector('.main.home').dataset.digest`), "(f) the strip closes on its side");
+  const sideways = await evaluate<number>(`document.querySelector('.main.home').scrollTop`);
+  assert(sideways < 20, `(f) turned on its side the view went to ${sideways}`);
+  core.tasks.record(core.db.conductorTask()!.id, { t: "message.delta", role: "assistant", text: "横にした後に届いた" });
+  await until(async () => (await conversation()).log.includes("横にした後に届いた"), "(f) what arrived on its side");
+  await Bun.sleep(200);
+  const moved = await evaluate<number>(`document.querySelector('.main.home').scrollTop`);
+  assert(moved < 20, `(f) what arrived on its side took the view to ${moved}`);
+  // there the box keeps its height: a press of the field near the end moves nothing
+  await size(1280, 900, false);
+  const near = await evaluate<number>(`(() => { const m = document.querySelector('.main.home'); m.scrollTop = m.scrollHeight - m.clientHeight - 30; return m.scrollTop; })()`);
+  await Bun.sleep(100);
+  assert(!(await boxNow()).open, "(f) PC the field is in use before the press");
+  await evaluate(`${field}.focus({ preventScroll: true })`);
+  await until(async () => (await boxNow()).open, "(f) PC the field is in use");
+  assert(Math.abs((await evaluate<number>(`document.querySelector('.main.home').scrollTop`)) - near) < 2, "(f) PC a press of the field moved the view");
+  await evaluate(`${field}.blur()`);
+  await size(390, 664, true);
+  await until(() => evaluate(`${field}.checkVisibility()`), "(f) the switch back");
+  await toHead();
+  await outside();
+  await shut("after the form");
+  // opened at the conversation's end, the end stays above the box; and what is pressed there while the box closes is not moved
+  // from under the finger
+  await evaluate(`(() => { const main = document.querySelector('.main.home'); main.scrollTo(0, main.scrollHeight); })()`);
+  await opened("at the end");
+  await until(() => evaluate(`document.querySelector('.conductor-tail').getBoundingClientRect().bottom <= document.querySelector('.conductor-box').getBoundingClientRect().top + 1`), "(f) the conversation's end is under the opened box");
+  await evaluate(`(() => { window.__hit = false; const top = document.querySelector('.conductor-box').getBoundingClientRect().top;
+    window.__lowest = [...document.querySelectorAll('.conductor-log button')].filter((b) => b.checkVisibility() && b.getBoundingClientRect().bottom <= top).at(-1);
+    window.__lowest.addEventListener('click', (e) => { window.__hit = true; e.stopPropagation(); }, { capture: true, once: true }); })()`);
+  await tap(`window.__lowest`, "(f) the lowest button of the conversation");
+  await shut("a button pressed at the end");
+  assert(await evaluate(`window.__hit`), "(f) the button pressed outside the open box did not get the press");
+  // words, sent just after opening
+  await opened("for 送る");
+  await call("Input.insertText", { text: "短い画面から" });
+  await tap(sendButton, "(f) 送る");
+  await until(async () => (await value(".conductor-box textarea")) === "" && (await conversation()).log.includes("短い画面から"), "(f) the words are not sent");
+  await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+
   // (f) a phone: nothing off the side, the box and the buttons usable, the lower bands there and not under the box
   await size(390, 844, true);
   await call("Page.navigate", { url: `${base}/` });
@@ -490,8 +786,14 @@ try {
     const hit = (s) => { const el = document.querySelector(s); const b = el.getBoundingClientRect(); const at = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); return el === at || el.contains(at); };
     const box = r('.conductor-box');
     return { wide: Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth), box: { top: box.top, bottom: box.bottom }, bar: Math.min(r('.scope-band.bottom').top, r('.rail').top),
-      hit: ['.rail-approvals', '.rail-tasks', '.conductor-box textarea'].map(hit), small: [...document.querySelectorAll('.conductor button')].filter((b) => b.getBoundingClientRect().height < 44).length };
+      hit: ['.rail-approvals', '.rail-tasks', '.conductor-box textarea'].map(hit), small: [...document.querySelectorAll('.conductor button')].filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44).length };
   })()`);
+  // the field is pressed before the switch is looked at: until then the box is one line
+  const openBox = async () => {
+    await evaluate(`${field}.focus()`);
+    await until(async () => (await boxNow()).modes, "(f) the switch shows");
+  };
+  await openBox();
   const usable = async (label: string) => {
     const l = await layout();
     assert(l.wide <= 0 && l.box.bottom <= l.bar + 0.5 && l.box.top > 0 && l.hit.every(Boolean) && l.small === 0, `(f) ${label} ${JSON.stringify(l)}`);
@@ -502,17 +804,22 @@ try {
     return { all: all.length, small: all.filter((r) => r.width < 44 || r.height < 44).length }; })()`);
   const copies = await smallCopies();
   assert(copies.all > 4 && copies.small === 0, `(f) copy buttons ${JSON.stringify(copies)}`);
-  await evaluate(`document.querySelector('.conductor > .row.head').scrollIntoView({ block: 'start' })`);
+  await digest(true);
+  await evaluate(`document.querySelector('.conductor > .row.head').scrollIntoView({ block: 'center' })`);
+  assert((await smallCopies()).small === 0, "(f) 全部コピー is under a finger's size");
   await shot("phone-copy-heading");
+  await digest(false);
   await evaluate(`document.querySelector('.conductor .msg.assistant').scrollIntoView({ block: 'start' })`);
   await shot("phone-copy-rows");
   await evaluate(`document.querySelector('.main.home').scrollTo(0, 0)`);
   await usable("top");
   // the band is one line, the whole of it
+  await digest(true);
   const oneLine = () => evaluate<{ height: number; over: number; tops: number }>(`(() => { const b = document.querySelector('.home-band'); const spans = [...b.children].map((n) => n.getBoundingClientRect());
     return { height: b.getBoundingClientRect().height, over: Math.max(...spans.map((r) => r.right)) - b.getBoundingClientRect().right, tops: new Set(spans.map((r) => Math.round(r.top))).size }; })()`);
   const band = await oneLine();
   assert(band.height <= 46 && band.over <= 0.5 && band.tops === 1, `(f) band ${JSON.stringify(band)}`);
+  await evaluate(`document.querySelector('.home-band').scrollIntoView({ block: 'center' })`);
   await shot("phone-top");
   // the longest it gets: a long window name and a stalled queue; the window's name gives way, the rest stays whole
   await evaluate(`(() => { const b = document.querySelector('.home-band'); b.querySelector('.home-band-window').textContent = 'claude·a1b2 7 日（超過分を含む）';
@@ -522,15 +829,21 @@ try {
   await shot("phone-longest");
   await call("Page.navigate", { url: `${base}/` });
   await until(async () => (await conversation()).asks === 10, "(f) phone again");
+  await openBox();
+  await digest(true);
   await pressBand();
   await until(async () => (await cards()).length > 0, "(f) the cards open");
   assert(await evaluate(`(() => { const main = document.querySelector('.main.home'); return Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth) <= 0; })()`), "(f) the open cards run off the side");
   await shot("phone-cards");
   await pressBand();
   await until(async () => (await cards()).length === 0, "(f) the cards close");
-  await evaluate(`document.querySelector('.conductor [data-ask] textarea').scrollIntoView({ block: 'center' })`);
+  await click(`document.querySelector('.conductor-asks > .ask-line')`, "(f) a question's line");
+  await evaluate(`document.querySelector('.conductor-asks > .ask-line[aria-expanded="true"] ~ .needs-row textarea').scrollIntoView({ block: 'center' })`);
   await usable("a question");
-  await click(`[...document.querySelectorAll('.conductor > .row button')][0]`, "(f) 会話の最新へ");
+  await digest(false);
+  await evaluate(`document.querySelector('.main.home').scrollTo(0, 0)`);
+  await click(`document.querySelector('.conductor-jump')`, "(f) ↓");
+  await until(() => evaluate(`!document.querySelector('.conductor-jump')`), "(f) the conversation's end");
   await usable("end");
   await shot("phone-end");
   // the form on a phone: nothing off the side, the lower bands there, its button reached by scrolling and not under them
@@ -545,10 +858,13 @@ try {
   assert(direct.wide <= 0 && !direct.under && direct.bar.every(Boolean), `(f) the form ${JSON.stringify(direct)}`);
   await type(".compose textarea", "");
   await mode(1);
-  // a reply in words from the question's own box
-  const first = await evaluate<string>(`(() => { const row = document.querySelector('.conductor-asks .needs-row'); const a = row.querySelector('textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(a, '前者で'); a.dispatchEvent(new Event('input', { bubbles: true })); return row.getAttribute('data-ask'); })()`);
+  // a reply in words from the question's own box, behind the strip and its line
+  await digest(true);
+  await click(`document.querySelector('.conductor-asks > .ask-line[aria-expanded="false"]')`, "(f) the line of the reply");
+  const first = await evaluate<string>(`(() => { const row = document.querySelector('.conductor-asks > .ask-line[aria-expanded="true"] ~ .needs-row'); const a = row.querySelector('textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(a, '前者で'); a.dispatchEvent(new Event('input', { bubbles: true })); return row.getAttribute('data-ask'); })()`);
   await click(`[...document.querySelectorAll('.conductor-asks .needs-row button')].find((x) => x.textContent === '返信して続ける' || x.textContent === '回答する')`, "(f) reply");
   await until(async () => (await mine()).every((a) => a.id !== first), "(f) the reply answered");
+  await digest(false);
 
   // (j) a long, a failed and an asking result: the words are cut by height until pressed, and nothing runs off a phone
   const long = `**結論: 二重には数えていません。**\n\n${Array.from({ length: 30 }, (_, i) => `- ${i + 1} 件目の内訳`).join("\n")}\n\n\`${"abcdefgh".repeat(20)}\``;
@@ -703,10 +1019,8 @@ try {
   const read = () => get<{ readSeq: number; unread: number }>("/api/conductor");
   const homeTab = `[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent.startsWith('Home'))`;
   const tab = () => evaluate<{ n: string; label: string; header: number }>(`(() => { const b = ${homeTab}?.querySelector('.badge'); return { n: b?.textContent ?? '', label: b?.getAttribute('aria-label') ?? '', header: document.querySelector('.chrome')?.getBoundingClientRect().height ?? 0 }; })()`);
-  const line = () => evaluate<{ text: string; top: number; next: string; reports: number; end: boolean } | null>(`(() => { const l = document.querySelector('.conductor-log > .conductor-unread'); if (!l) return null; const main = document.querySelector('.main.home'); const r = l.getBoundingClientRect(); const view = main.getBoundingClientRect();
-    return { text: l.textContent, top: Math.round(r.top - view.top), next: l.nextElementSibling?.className ?? '', reports: l.nextElementSibling?.querySelectorAll('.conduct-report').length ?? 0, end: main.scrollHeight - main.scrollTop - main.clientHeight < 2 }; })()`);
-  // the page is gone before anything is recorded, or it would still mark that read
-  const away = async () => { await call("Page.navigate", { url: "about:blank" }); await until(() => evaluate(`location.href === 'about:blank'`), "(l) the page closed"); await Bun.sleep(300); };
+  const line = () => evaluate<{ text: string; top: number; next: string; reports: number; end: boolean } | null>(`(() => { const l = document.querySelector('.conductor-log > .conductor-unread'); if (!l) return null; const main = document.querySelector('.main.home'); const r = l.getBoundingClientRect(); const view = main.getBoundingClientRect(); const strip = document.querySelector('.conductor-strip');
+    return { text: l.textContent, top: Math.round(r.top - (strip.offsetHeight ? strip.getBoundingClientRect().bottom : view.top)), next: l.nextElementSibling?.className ?? '', reports: l.nextElementSibling?.querySelectorAll('.conduct-report').length ?? 0, end: main.scrollHeight - main.scrollTop - main.clientHeight < 2 }; })()`);
   const toBottom = () => evaluate(`(() => { const m = document.querySelector('.main.home'); m.scrollTop = m.scrollHeight; })()`);
   const allRead = async (label: string) => {
     await until(async () => (await read()).unread === 0 && (await tab()).n === "", label);
@@ -728,7 +1042,8 @@ try {
     assert(two.label === "未読 2 件", `(l) ${name} ${JSON.stringify(two)}`);
     await shot(`${name}-unread-tab`);
     await click(homeTab, `(l) ${name} Home`);
-    const at = await until(line, `(l) ${name} the line`);
+    // the line is drawn before the view is taken to it: wait for it to come into view
+    const at = await until(async () => { const l = await line(); return l && l.top >= 0 && l.top < height - 200 ? l : null; }, `(l) ${name} the line`);
     assert(at.text === "ここから未読（2）" && at.next.includes("conduct-reports") && at.reports === 2 && at.top >= 0 && at.top < height - 200, `(l) ${name} ${JSON.stringify(at)}`);
     await shot(`${name}-unread-reports`);
     // its end is in view as it opens: read, and the header is no taller with the number than without
@@ -759,7 +1074,7 @@ try {
       assert((await read()).unread === 2, `(l) ${name} read though the unread part was never reached`);
       await failing(null);
     } else await call("Page.navigate", { url: `${base}/` });
-    const far = await until(async () => { const l = await line(); return l && Math.abs(l.top) <= 2 ? l : null; }, `(l) ${name} the view starts on the far line`);
+    const far = await until(async () => { const l = await line(); return l && (mobile ? l.top >= 0 && l.top <= 12 : Math.abs(l.top) <= 2) ? l : null; }, `(l) ${name} the view starts on the far line`);
     assert(far.text === "ここから未読（2）" && far.next.includes("conduct-result") && !far.end, `(l) ${name} far ${JSON.stringify(far)}`);
     await Bun.sleep(300);
     assert((await read()).unread === 2 && (await tab()).n === "2", `(l) ${name} read before its end was seen`);
@@ -794,6 +1109,22 @@ try {
     await allRead(`(l) ${name} read a turn with nothing to show`);
     assert(ledger() === spent.ledger && starts === spent.starts, `(l) ${name} reading took a turn`);
   }
+
+  // on a phone the box grows when it is used: the conversation's end under the opened box is not read, and is once it closes
+  await evaluate(`document.querySelector('.main.home').scrollTo(0, 0)`);
+  await Bun.sleep(300); // the screen takes the scroll before the record arrives, or it would follow it
+  core.tasks.record(own, { t: "conduct.result", op: "answer", ok: true, text: "箱の下に来る結果" });
+  await until(async () => (await tab()).n === "1", "(l) counted away from the end");
+  await evaluate(`document.querySelector('.conductor-box textarea').focus()`);
+  await until(() => evaluate(`document.querySelector('.conductor-box').hasAttribute('data-engaged')`), "(l) the box opens");
+  await Bun.sleep(300);
+  const hidden = await evaluate<{ below: number; covered: boolean }>(`(() => { const main = document.querySelector('.main.home'); const tail = document.querySelector('.conductor-tail'); const below = () => main.getBoundingClientRect().bottom - tail.getBoundingClientRect().bottom;
+    main.scrollTop += 100 - below(); return { below: below(), covered: tail.getBoundingClientRect().top > document.querySelector('.conductor-box').getBoundingClientRect().top }; })()`);
+  await Bun.sleep(500);
+  assert(hidden.covered && hidden.below > 60 && (await read()).unread === 1, `(l) read under the opened box ${JSON.stringify(hidden)} ${JSON.stringify(await read())}`);
+  // the margin beside the conversation: nothing there to press
+  for (const type of ["mousePressed", "mouseReleased"]) await call("Input.dispatchMouseEvent", { type, x: 2, y: 300, button: "left", clickCount: 1 });
+  await allRead("(l) read once the box closed");
 
   // (s) questions past the first ten are put into the conversation: two chosen by the person's words and confirmed by one
   // press, one with a permission on its own buttons

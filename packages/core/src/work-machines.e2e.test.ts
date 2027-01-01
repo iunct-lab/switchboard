@@ -115,7 +115,8 @@ describe("work machines: the pickup hands the keys to the PC once, and no output
     const gitCalls: string[] = [];
     const ghCalls: string[] = [];
     const sent: string[] = []; // the one-time secret S as the PC sent it (the test sees the request, not the daemon)
-    const fetchRecording = (url: string, init: RequestInit) => {
+    const fetchRecording = async (url: string, init: RequestInit) => {
+      if (url === "https://api.github.com/meta") return Response.json({ ssh_keys: ["ssh-ed25519 FAKEHOSTKEY"] });
       sent.push(JSON.parse(String(init.body)).secret as string);
       return fetch(url, init);
     };
@@ -185,7 +186,7 @@ describe("work machines: the pickup hands the keys to the PC once, and no output
       // the switch: the restart was asked once, and the PC's files are there with their modes
       expect(restarts).toEqual(["restart"]);
       const work = join(pc.home, "work-machine");
-      for (const f of ["uplink.json", "aws-credentials", "deploy/owner__app"]) {
+      for (const f of ["uplink.json", "aws-credentials", "deploy/owner__app", "known_hosts"]) {
         expect(statSync(join(work, f)).mode & 0o777).toBe(0o600);
       }
       expect(statSync(work).mode & 0o777).toBe(0o700);

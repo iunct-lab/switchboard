@@ -1,7 +1,7 @@
 import { Fragment, useState, type MouseEvent } from "react";
 import type { Ask, Nudge, NudgeList } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
-import { needsItems } from "../asks.ts";
+import { askCardParts, isReplyAsk, KIND_LABEL, needsItems, type NeedsItem } from "../asks.ts";
 import { conversationAsks } from "../conductor.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
@@ -26,6 +26,23 @@ type Props = CardProps & {
 const DOT: Record<Nudge["kind"], string> = { stalled: "err", failed: "err", turn: "wait", queue: "wait", done: "ok" };
 const TITLE = { done: home.nextDoneTitle, failed: home.nextFailedTitle, stalled: home.nextStalledTitle, turn: home.nextTurnTitle };
 
+const rowTitle = (row: NextRow) => {
+  const n = row.nudges[0]!;
+  return row.key === AUTO_KEY ? t(home.nextAutoTitle, { n: row.nudges.length }) : n.kind === "queue" ? t(home.nextQueueTitle) : t(TITLE[n.kind], { title: n.title });
+};
+/** The title a question's card is drawn with. */
+const askTitle = ({ row, asks: [a] }: NeedsItem) => (row ? row.title.text : a!.task?.title ?? askCardParts(a!).title?.text ?? KIND_LABEL[a!.kind]);
+/** The kind words its card is marked with. */
+const askKind = ({ asks }: NeedsItem) => (isReplyAsk(asks[0]!) ? asks[0]!.reason ?? KIND_LABEL[asks[0]!.kind] : [...new Set(asks.map((x) => KIND_LABEL[x.kind]))].join("・"));
+
+/** What the strip of a phone names: the first row of 「次にあなたがすること」, or the first question with no row. */
+export function firstToDo(asks: Ask[] | null, nudges: NudgeList | null): string | null {
+  const row = nextRows(nudges?.nudges ?? [], asks).rows[0];
+  if (row) return rowTitle(row);
+  const first = asks ? conversationAsks(asks).top[0] : undefined;
+  return first ? askTitle(needsItems([first])[0]!) : null;
+}
+
 /**
  * 「次にあなたがすること」: the rows of what moved, over the cards of the questions waiting on the person. With no row it is the
  * cards alone. Nothing is marked read by being drawn: a row is by opening it or pressing one of its buttons, a card by
@@ -36,6 +53,8 @@ export function NextForYou(props: Props) {
   const { rows, cards } = nextRows(props.nudges?.nudges ?? [], props.asks);
   const { shown, folded } = foldRows(rows, props.asks);
   const [unfolded, setUnfolded] = useState(false);
+  // by question id: the lines of a phone whose card is open
+  const [openAsks, setOpenAsks] = useState<ReadonlySet<string>>(new Set());
   // by row key: the list of the group or the answer opened, the stop waiting for its second press, what was done or refused
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -156,7 +175,7 @@ export function NextForYou(props: Props) {
     const card = n.kind === "turn" && ask ? answerable(ask) : undefined;
     const quiet = group ? null : quietFor(n);
     const scheduled = row.nudges.filter((x) => x.scheduleId !== null).length;
-    const title = group ? t(home.nextAutoTitle, { n: row.nudges.length }) : n.kind === "queue" ? t(home.nextQueueTitle) : t(TITLE[n.kind], { title: n.title });
+    const title = rowTitle(row);
     const detail = group ? t(home.nextAutoKinds, { stage: row.nudges.length - scheduled, schedule: scheduled }) : n.detail;
     return (
       <div key={row.key} className="next-row" data-next={row.key} data-kind={n.kind}>
@@ -218,12 +237,25 @@ export function NextForYou(props: Props) {
         </div>
       )}
       <b className="conductor-count">{waiting.total ? t(home.conductorAsks, { n: waiting.total }) : t(home.conductorNoAsks)}</b>
-      {waiting.top.map((a) => (
-        <Fragment key={a.id}>
-          {cards.get(a.id)?.readAt === null && <span className="next-new">{t(home.nextNew)}</span>}
-          <NeedsRow {...props} item={needsItems([a])[0]!} whole asks={props.asks} onAnswer={onAnswer} />
-        </Fragment>
-      ))}
+      {waiting.top.map((a) => {
+        const item = needsItems([a])[0]!;
+        const fresh = cards.get(a.id)?.readAt === null;
+        const open = openAsks.has(a.id);
+        return (
+          <Fragment key={a.id}>
+            {/* a phone held upright: the card is drawn under its line once pressed; elsewhere the line is not drawn */}
+            <button className="ask-line" data-line={a.id} aria-expanded={open} onClick={() => setOpenAsks((o) => new Set(o.has(a.id) ? [...o].filter((k) => k !== a.id) : [...o, a.id]))}>
+              {fresh && <span className="ask-line-new">{t(home.nextNew)}</span>}
+              <span className="ask-line-title">
+                <span className="badge ask-kind">{askKind(item)}</span> {askTitle(item)}
+              </span>
+              <span className="ask-line-fold">{open ? "▲" : "▼"}</span>
+            </button>
+            {fresh && <span className="next-new">{t(home.nextNew)}</span>}
+            <NeedsRow {...props} item={item} whole asks={props.asks} onAnswer={onAnswer} />
+          </Fragment>
+        );
+      })}
       <SaidLines lines={said} />
       {waiting.rest > 0 && (
         <button className="ghost link conductor-rest" onClick={props.onOpenAsks}>

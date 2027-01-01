@@ -486,9 +486,13 @@ describe("work machines: the PC's connect waits for the pickup and gives up at i
     return { home, db: c.db, base: `http://127.0.0.1:${c.server.port}`, stop: async () => { await c.stop(); rmSync(home, { recursive: true, force: true }); } };
   }
 
+  /** The PC's two HTTPS reads: GitHub's host keys (`meta`), and the instance's pickup (`picked`). */
+  const answering = (picked: unknown, meta: () => Response = () => Response.json({ ssh_keys: ["ssh-ed25519 FAKEHOSTKEY"] })) =>
+    async (url: string) => (url === "https://api.github.com/meta" ? meta() : Response.json(picked));
+
   test("a connect answers the pair URL and the mark, a second one is 409, a URL with a path is 400, and the connection shows waiting, then failed at the limit", async () => {
     const restarts: string[] = [];
-    const d = await bootConnect({ pollMs: 5, limitMs: 60, restart: () => { restarts.push("restart"); return true; } });
+    const d = await bootConnect({ pollMs: 5, limitMs: 60, fetch: async (url) => (url === "https://api.github.com/meta" ? answering(null)(url) : Promise.reject(new Error("no answer"))), restart: () => { restarts.push("restart"); return true; } });
     const connection = async () => (await (await fetch(`${d.base}/api/work-machines`)).json() as { connection: Record<string, unknown> }).connection;
     try {
       const path = await fetch(`${d.base}/api/work-machines/connect`, { method: "POST", headers: json, body: JSON.stringify({ instanceUrl: "http://127.0.0.1:9/x" }) });
@@ -518,7 +522,7 @@ describe("work machines: the PC's connect waits for the pickup and gives up at i
     const picked = { machine: "pc1", repos: ["owner/app"], bucket: "fake-bucket", region: "ap-northeast-1", accessKeyId: "AKIA" + "FAKEFAKEFAKE0000", secretAccessKey: "fake-secret", deployKeys: [{ repo: "owner/app", privateKey: "FAKE PRIVATE KEY" }] };
     let loggedIn = true;
     const done = async () => ({ ok: true, stdout: "", stderr: "" });
-    const d = await bootConnect({ pollMs: 5, limitMs: 10_000, fetch: async () => Response.json(picked), gh: done, ghStatus: async () => ({ ok: loggedIn, stdout: "", stderr: "" }), restart: () => true });
+    const d = await bootConnect({ pollMs: 5, limitMs: 10_000, fetch: answering(picked), gh: done, ghStatus: async () => ({ ok: loggedIn, stdout: "", stderr: "" }), restart: () => true });
     const clone = join(d.home, "clones", "app");
     const git = (...args: string[]) => Bun.spawnSync(["git", "-C", clone, ...args]).stdout.toString().trim();
     const work = join(d.home, "work-machine");
@@ -547,7 +551,8 @@ describe("work machines: the PC's connect waits for the pickup and gives up at i
       expect((await connect()).status).toBe(200);
       await until("connected");
       expect(git("remote", "get-url", "origin")).toBe("git@github.com:owner/app.git");
-      expect(git("config", "--get", "core.sshCommand")).toContain("IdentitiesOnly=yes");
+      expect(git("config", "--get", "core.sshCommand")).toContain(`UserKnownHostsFile="${join(work, "known_hosts")}"`);
+      expect(readFileSync(join(work, "known_hosts"), "utf8")).toBe("github.com ssh-ed25519 FAKEHOSTKEY\n");
       expect(await (await fetch(`${d.base}/api/work-machines/connection`, { method: "DELETE" })).json()).toEqual({ state: "none" });
       expect(git("remote", "get-url", "origin")).toBe("https://github.com/owner/app.git");
       expect(git("config", "--get", "core.sshCommand")).toBe("");
@@ -565,7 +570,7 @@ describe("work machines: the PC's connect waits for the pickup and gives up at i
     const d = await bootConnect({
       pollMs: 5,
       limitMs: 10_000,
-      fetch: async () => Response.json(picked),
+      fetch: answering(picked),
       // the logout (the last step of the forge, after the clone changed) waits until the test lets it go
       gh: async () => ((logoutStarted = true), await held, { ok: true, stdout: "", stderr: "" }),
       ghStatus: async () => ({ ok: false, stdout: "", stderr: "" }),
@@ -594,6 +599,92 @@ describe("work machines: the PC's connect waits for the pickup and gives up at i
     } finally {
       release();
       await d.stop();
+    }
+  });
+
+  test("a connect that cannot read GitHub's host keys fails before it asks for the keys, touches a clone or logs gh out", async () => {
+    const picked = { machine: "pc1", repos: ["owner/app"], bucket: "fake-bucket", region: "ap-northeast-1", accessKeyId: "AKIA" + "FAKEFAKEFAKE0000", secretAccessKey: "fake-secret", deployKeys: [{ repo: "owner/app", privateKey: "FAKE PRIVATE KEY" }] };
+    for (const meta of [() => new Response("rate limited", { status: 403 }), () => Response.json({ ssh_keys: [] })]) {
+      const calls: string[] = [];
+      const record = async (args: string[]) => (calls.push(args.join(" ")), { ok: true, stdout: "", stderr: "" });
+      const d = await bootConnect({ pollMs: 5, limitMs: 10_000, fetch: async (url) => (url.endsWith("/pickup") && calls.push("pickup"), answering(picked, meta)(url)), git: record, gh: record, restart: () => (calls.push("restart"), true) });
+      try {
+        expect((await fetch(`${d.base}/api/work-machines/connect`, { method: "POST", headers: json, body: JSON.stringify({ instanceUrl: "http://127.0.0.1:9" }) })).status).toBe(200);
+        const connection = async () => ((await (await fetch(`${d.base}/api/work-machines`)).json()) as { connection: { state: string; reason: string | null } }).connection;
+        for (let i = 0; i < 200 && (await connection()).state === "waiting"; i++) await Bun.sleep(10);
+        expect(await connection()).toMatchObject({ state: "failed", reason: expect.stringContaining("host key") });
+        expect(calls).toEqual([]);
+        expect(existsSync(join(d.home, "work-machine"))).toBe(false);
+      } finally {
+        await d.stop();
+      }
+    }
+  });
+
+  test("a restart that waits from before is not made while 外れる waits for an install to stop", async () => {
+    const picked = { machine: "pc1", repos: ["owner/app"], bucket: "fake-bucket", region: "ap-northeast-1", accessKeyId: "AKIA" + "FAKEFAKEFAKE0000", secretAccessKey: "fake-secret", deployKeys: [{ repo: "owner/app", privateKey: "FAKE PRIVATE KEY" }] };
+    const done = { ok: true, stdout: "", stderr: "" };
+    let release = () => {};
+    const held = new Promise<void>((go) => (release = go));
+    let logoutStarted = false;
+    let busy = true;
+    let restarted = 0;
+    const d = await bootConnect({ pollMs: 5, limitMs: 10_000, fetch: answering(picked), git: async () => done, gh: async () => ((logoutStarted = true), await held, done), ghStatus: async () => ({ ok: false, stdout: "", stderr: "" }), restart: () => (busy ? false : (restarted++, true)) });
+    const leave = () => fetch(`${d.base}/api/work-machines/connection`, { method: "DELETE" });
+    try {
+      expect((await leave()).status).toBe(200); // a Task runs: the restart waits
+      expect((await fetch(`${d.base}/api/work-machines/connect`, { method: "POST", headers: json, body: JSON.stringify({ instanceUrl: "http://127.0.0.1:9" }) })).status).toBe(200);
+      for (let i = 0; i < 200 && !logoutStarted; i++) await Bun.sleep(10);
+      expect(logoutStarted).toBe(true);
+      const leaving = leave();
+      await Bun.sleep(30);
+      busy = false;
+      await Bun.sleep(100);
+      expect(restarted).toBe(0); // the keys and the changed clones are still there
+      release();
+      expect((await leaving).status).toBe(200);
+      await Bun.sleep(50);
+      expect(restarted).toBe(1);
+      expect(existsSync(join(d.home, "work-machine"))).toBe(false);
+    } finally {
+      release();
+      await d.stop();
+    }
+  });
+
+  test("while a Task runs, the connect and 外れる do not restart; once it can, one restart is made for both", async () => {
+    const picked = { machine: "pc1", repos: ["owner/app"], bucket: "fake-bucket", region: "ap-northeast-1", accessKeyId: "AKIA" + "FAKEFAKEFAKE0000", secretAccessKey: "fake-secret", deployKeys: [{ repo: "owner/app", privateKey: "FAKE PRIVATE KEY" }] };
+    const done = async () => ({ ok: true, stdout: "", stderr: "" });
+    for (const then of ["stay", "leave", "leave and connect again"]) {
+      let bound = true; // false: the pickup answers 404, so the connect stays waiting
+      const answer = answering(picked);
+      let busy = true; // the real restart answers false while a Task runs
+      let asked = 0;
+      let restarted = 0;
+      const d = await bootConnect({ pollMs: 5, limitMs: 10_000, fetch: async (url) => (bound || url === "https://api.github.com/meta" ? answer(url) : new Response(null, { status: 404 })), git: done, gh: done, ghStatus: async () => ({ ok: false, stdout: "", stderr: "" }), restart: () => (asked++, busy ? false : (restarted++, true)) });
+      try {
+        expect((await fetch(`${d.base}/api/work-machines/connect`, { method: "POST", headers: json, body: JSON.stringify({ instanceUrl: "http://127.0.0.1:9" }) })).status).toBe(200);
+        for (let i = 0; i < 200 && asked < 3; i++) await Bun.sleep(10);
+        expect(asked).toBeGreaterThanOrEqual(3); // it keeps asking
+        if (then !== "stay") expect((await fetch(`${d.base}/api/work-machines/connection`, { method: "DELETE" })).status).toBe(200);
+        await Bun.sleep(30);
+        expect(restarted).toBe(0);
+        if (then === "leave and connect again") {
+          // a restart now would lose the new connect's one-time secret, so the wait holds until its pickup
+          bound = false;
+          expect((await fetch(`${d.base}/api/work-machines/connect`, { method: "POST", headers: json, body: JSON.stringify({ instanceUrl: "http://127.0.0.1:9" }) })).status).toBe(200);
+          busy = false;
+          await Bun.sleep(50);
+          expect(restarted).toBe(0);
+          bound = true;
+        }
+        busy = false;
+        for (let i = 0; i < 200 && restarted === 0; i++) await Bun.sleep(10);
+        await Bun.sleep(50);
+        expect(restarted).toBe(1);
+      } finally {
+        await d.stop();
+      }
     }
   });
 

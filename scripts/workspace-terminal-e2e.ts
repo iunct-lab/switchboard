@@ -123,6 +123,11 @@ try {
     await until(() => evaluate(`!!${visibleChip(workspace.id)}`), "the Workspace's chip is drawn");
     await tap(visibleChip(workspace.id), mobile);
     await until(() => evaluate(`!!document.querySelector(${JSON.stringify(`.scope-chip[data-scope="${workspace.id}"][aria-pressed="true"]`)})`), "the Workspace's chip is picked");
+    // a phone held upright: Home's band is behind the strip, closed on every arrival
+    if (mobile) {
+      await tap(`document.querySelector('.conductor-strip')`, true);
+      await until(() => visible(".main.home .ws-band"), "the strip opens on Home's band");
+    }
     const band = mobile ? ".main.home .ws-band" : ".ws-band-inline";
     await tap(`[...document.querySelectorAll(${JSON.stringify(`${band} button`)})].find(b => b.title.includes(${JSON.stringify(workspacePath)}))`, mobile);
     await until(() => evaluate(`!!document.querySelector('.main.workspace-terminal .terminal .xterm-helper-textarea') && location.pathname === '/terminal/${workspace.id}'`), "the Workspace's terminal opens");
