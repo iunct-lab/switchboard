@@ -286,7 +286,8 @@ Reads the AWS bill of the account this instance runs in and reports where the mo
 Checks, in one run, the lines that only a look after the merge can tick, in the PBIs of this workspace that are being
 checked. It closes a PBI whose lines are all met. For an unmet line it sends the PBI back to be fixed, or, when the
 line's pass value was provisional and the fix is not what is missing, asks the person. This is the one sample that
-writes a PBI: its body (the ticks and a corrected way of counting), its comments, its Status and, with a question, its label, through `ops-kit backlog`
+writes a PBI: its body (the ticks, a corrected way of counting and the date on a line whose record is still missing),
+its comments, its Status and, with a question, its label, through `ops-kit backlog`
 and the steps of the `pbi-complete` skill, and a repair Task for a line that needs one. It changes no file of the
 repository.
 
@@ -359,12 +360,52 @@ repository.
   a met line when nothing else is left.
 - **A line that could not be checked** — the preparation failed, the runner's limit was too near, the check named no
   command, a `観測` line has no readable date — is left as it is: the PBI is not changed for it, and no stop report is made. The reason goes into the result
-  of this run, and the next run takes the line again. A line whose date has not come is not "left" in this sense.
+  of this run, and the next run takes the line again. A line whose date has not come is not "left" in this sense. A
+  record that is still missing is the exception to both: the third time, the line gets a date (the next item).
+- **A record that is still missing** — the preparation is done and the line's check has a way to be run, but not one
+  record it is to count or read exists yet (the case has not happened). Only such a line: a line whose check has no way to
+  be run, a failed preparation and a line passed over because of a usage limit are not this case and are not counted.
+  - In the reason column of the report write `記録がまだ無い（n 回目）`. `n` is 1 more than the `n` of the same PBI and
+    the same line in the table of the last reply of the previous finished Task of the same schedule (your own
+    `schedule_id`). It is 1 when the line is not in that table or was there with another reason.
+  - The third time, rewrite only the line's `（マージの後: …）` mark, to
+    `（マージの後: 観測 期日 <date and time 7 days after this run> 以降）`, with `ops-kit backlog edit`. The date is ISO
+    8601 with a time zone and no space in it (`YYYY-MM-DDThh:mm:ss+hh:mm`); the app reads no other form. The line's
+    text, its check and its pass value do not change; a line of another kind becomes `観測` too, since all it does now
+    is read a record. Write 1 line in the `決定ログ`, and the date in the report.
+  - When the date has come and the record is still missing, count from 1 again.
+  - Read the previous run's reply with this query (`$DB` is in "How a sample reads the instance"). It prints the last 5
+    messages of that reply, since a short message can follow the one with the table:
+
+    ```bash
+    sqlite3 -readonly "$DB" <<SQL
+    WITH previous AS (
+      SELECT id FROM tasks
+      WHERE schedule_id = (SELECT schedule_id FROM tasks WHERE id = '$SWITCHBOARD_TASK_ID')
+        AND created_at < (SELECT created_at FROM tasks WHERE id = '$SWITCHBOARD_TASK_ID')
+        AND status = 'done'
+      ORDER BY created_at DESC LIMIT 1
+    ), said AS (
+      SELECT seq, json_extract(json, '\$.messageId') AS message, json_extract(json, '\$.text') AS text
+      FROM events
+      WHERE task_id = (SELECT id FROM previous)
+        AND json_extract(json, '\$.t') = 'message.delta' AND json_extract(json, '\$.role') = 'assistant'
+    ), joined AS (
+      SELECT seq,
+        group_concat(text, '') OVER (PARTITION BY message ORDER BY seq
+          ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS whole,
+        row_number() OVER (PARTITION BY message ORDER BY seq DESC) AS from_end
+      FROM said
+    )
+    SELECT whole FROM (SELECT seq, whole FROM joined WHERE from_end = 1 ORDER BY seq DESC LIMIT 5) ORDER BY seq;
+    SQL
+    ```
 - **Untouched**: a PBI that is not `checking`, a `観測` line before its date, a user check. Nothing else of a PBI is
   written but what the steps above name.
 - **Report** (in the Task's final reply; no Issue and no HTML): a table with one row per line checked or left, in the
   columns PBI / line / kind / closed, sent back, asked or left / reason, and below it how many times each kind was prepared
-  (each is 0 or 1). A PBI that was closed has the place of its proof named in the row. With no row, say why.
+  (each is 0 or 1). A PBI that was closed has the place of its proof named in the row. A record that is still missing has
+  `記録がまだ無い（n 回目）` as its reason, and, the third time, the date written on the line. With no row, say why.
 
 ### Outline of the latest release
 

@@ -71,7 +71,7 @@ ops-kit backlog view <PBI> --json | jq -r '.issue.subIssues[]'    # sub-issue �
 ops-kit lint --fresh --issue <PBI>
 ```
 
-claim が exit 1 なら、何も触らず止まり、占有コメントの日時と worktree を報告して終わる。利用者が「再開」と言ったとき（前のセッションが止まった）だけ `claim <PBI> --takeover`。出力が `PBI #<n> は <マシン> が <時刻> まで持っている` なら、ほかのマシンのリース（`--takeover` でも外れない）。その行を報告し、待つか利用者に聞く。exit 2 も止まる。
+claim が exit 1 なら、何も触らず、占有コメントの日時と worktree を報告して止まる。利用者が「再開」と言ったとき（前のセッションが止まった）だけ `claim <PBI> --takeover`。`<マシン> が <時刻> まで持っている` なら、ほかのマシンのリース（`--takeover` でも外れない）。その行を報告し、待つか利用者に聞く。`claim をやり直す` なら 1 回だけ従う。exit 2 も止まる。
 Task が無い・受け入れ条件が覆われていない・lint（`--issue <PBI>`。PBI と子の Task だけ）の違反 → `pbi-to-tasks` を先にやる。PBI の Status が Ready でなければ Ready にしてから（`ops-kit backlog set <PBI> Status Ready`）。
 PBI の `## 元要望` の原文を読み、解釈がずれていないか一度確かめる。
 

@@ -23,9 +23,10 @@ import { currentRepo } from "./repo.ts";
  * Exit 0 = no proposal / 1 = a proposal / 2 = could not read (the app, git or gh failed).
  *
  * --file-request (the weekly schedule): on exit 1 also file a request Issue (type:request) through scripts/file-request.ts,
- * unless an open request has the same title (the same proposals). The exit code is the same with or without it.
+ * unless an open request has the same title (the same proposals), or a closed request already has every PR, commit and audit
+ * of a proposal (`要望: 閉じた要望 #N と同じ根拠なので起票しない`; the rest of the proposals are filed alone). The exit code is the same with or without it.
  */
-import { type Filed, fileRequest } from "./file-request";
+import { type ClosedRequest, closedRequests, type Filed, fileRequest } from "./file-request";
 import { MERGE_KINDS, RECHECK_KINDS, type MergeKind } from "./merge-gate";
 import { HISTORICAL_RECHECK_KINDS, historicalRechecksOf, reviewedOf } from "./merge-gate-records.ts";
 import { mergeRecordsEnv } from "./merge-records-env.ts";
@@ -246,20 +247,67 @@ export function formatProposals(ps: Proposal[]): string[] {
 }
 
 const proposalText = (p: Proposal) =>
-  `${p.kind} を聞くへ（再チェックで自動マージして戻された${p.audited.length > 0 ? " / 監査の指摘" : ""}: ${p.evidence.map((n) => `#${n}`).join(", ")}${p.reverts.length > 0 ? `。戻したコミット: ${p.reverts.map((x) => x.slice(0, 7)).join(", ")}` : ""}）`;
+  `${p.kind} を聞くへ（再チェックで自動マージして戻された${p.audited.length > 0 ? " / 監査の指摘" : ""}: ${p.evidence.map((n) => `#${n}`).join(", ")}${p.reverts.length > 0 ? `。戻したコミット: ${p.reverts.map((x) => x.slice(0, 7)).join(", ")}` : ""}${p.audited.length > 0 ? `。監査で指摘: ${p.audited.map((n) => `#${n}`).join(", ")}` : ""}）`;
+
+/** The title of the request Issue for the proposals: requestFor's, and what excludeDecided's closed requests are read under. */
+export const REQUEST_TITLE = "マージ規則の見直し: ";
+
+// one line of requestFor's body (proposalText): the kind, the PRs, the commits that took them back (7 digits), the PRs the audit found something in
+const PROPOSAL_LINE = /^- (\S+) を聞くへ（再チェックで自動マージして戻された( \/ 監査の指摘)?: (#\d+(?:, #\d+)*)(?:。戻したコミット: ([0-9a-f]{7}(?:, [0-9a-f]{7})*))?(?:。監査で指摘: (#\d+(?:, #\d+)*))?）$/;
+
+/** The proposals a request's body states (the lines proposalText writes; a line that does not fit the form is not read). */
+export function proposalsIn(body: string): Proposal[] {
+  const out: Proposal[] = [];
+  for (const line of body.split(/\r?\n/)) {
+    const m = PROPOSAL_LINE.exec(line);
+    if (!m || !(MERGE_KINDS as readonly string[]).includes(m[1]!)) continue;
+    const audited = m[5] === undefined ? [] : numbersOf(m[5]);
+    // the audit's mark in the head and its clause at the end are both there or both not
+    if ((m[2] !== undefined) !== (audited.length > 0)) continue;
+    out.push({ kind: m[1] as MergeKind, evidence: numbersOf(m[3]!), reverts: m[4] === undefined ? [] : m[4].split(", "), audited });
+  }
+  return out;
+}
+
+const numbersOf = (text: string): number[] => (text.match(/\d+/g) ?? []).map(Number);
+
+/**
+ * The proposals a closed request already answered: per kind, the PRs, commits (7 digits) and audited PRs of every closed request
+ * of that kind together. A proposal is decided when all of its evidence, commits and audits are in them; its refs are the closed
+ * requests that name one of its PRs. The rest stay `left` (filed). Reading a closed request's body is proposalsIn's.
+ */
+export function excludeDecided(ps: Proposal[], closed: ClosedRequest[]): { left: Proposal[]; decided: Array<{ kind: MergeKind; refs: string[] }> } {
+  const read = closed.map((c) => ({ ref: c.ref, proposals: proposalsIn(c.body) }));
+  const left: Proposal[] = [];
+  const decided: Array<{ kind: MergeKind; refs: string[] }> = [];
+  for (const p of ps) {
+    const of = read.flatMap((r) => r.proposals.filter((q) => q.kind === p.kind).map((q) => ({ ref: r.ref, q })));
+    const prs = new Set(of.flatMap(({ q }) => q.evidence));
+    const commits = new Set(of.flatMap(({ q }) => q.reverts));
+    const audits = new Set(of.flatMap(({ q }) => q.audited));
+    const covered = p.evidence.every((n) => prs.has(n)) && p.reverts.every((x) => commits.has(x.slice(0, 7))) && p.audited.every((n) => audits.has(n));
+    if (!covered) {
+      left.push(p);
+      continue;
+    }
+    const refs = [...new Set(of.filter(({ q }) => q.evidence.some((n) => p.evidence.includes(n))).map(({ ref }) => ref))];
+    decided.push({ kind: p.kind, refs });
+  }
+  return { left, decided };
+}
 
 /** The request Issue for the proposals, or null. The same proposals always get the same title (alreadyFiled compares it). */
 export function requestFor(ps: Proposal[], source: { date: string }): { title: string; body: string } | null {
   if (ps.length === 0) return null;
   const sorted = [...ps].sort((a, b) => MERGE_KINDS.indexOf(a.kind) - MERGE_KINDS.indexOf(b.kind));
-  const title = `マージ規則の見直し: ${sorted.map((p) => `${p.kind} を聞くへ`).join(" / ")}`;
+  const title = `${REQUEST_TITLE}${sorted.map((p) => `${p.kind} を聞くへ`).join(" / ")}`;
   const body = [
     "## 要望",
     "アプリのマージの記録（判定・許可・再チェックの仕事の記録と、マージ後の監査）の集計から、merge-gate の分け（利用者に聞く / 再チェックで外せる）を変える案が出ました。見直してください。",
     "",
     ...sorted.map((p) => `- ${proposalText(p)}`),
     "",
-    "直し方: 採るなら `scripts/merge-gate.ts` の `ASK_KINDS` / `RECHECK_KINDS` と、その種類の理由の分け（`judge`）を PR で変える。採らないならこの要望を閉じる（同じ案は、閉じたあとの次の集計でまた出る）。",
+    "直し方: 採るなら `scripts/merge-gate.ts` の `ASK_KINDS` / `RECHECK_KINDS` と、その種類の理由の分け（`judge`）を PR で変える。採らないならこの要望を閉じる（閉じれば、同じ根拠では再び起票しない。新しい戻しか監査の指摘が加わればまた出る）。",
     "",
     "## 出典",
     "- 誰の言葉: 定期の検査",
@@ -543,7 +591,7 @@ export async function main(
   run: Run = spawnRun,
   now = Date.now(),
   file: (req: { title: string; body: string }) => Promise<Filed> = fileRequest,
-  app: { env?: Record<string, string | undefined>; fetch?: Parameters<typeof mergeHistory>[2] } = {},
+  app: { env?: Record<string, string | undefined>; fetch?: Parameters<typeof mergeHistory>[2]; closed?: () => Promise<ClosedRequest[]> } = {},
 ): Promise<number> {
   let code = 0;
   let ps: Proposal[] = [];
@@ -571,13 +619,17 @@ export async function main(
     console.error(`読めなかった: ${(e as Error).message}`);
     return 2;
   }
-  const req = requestFor(ps, { date: day(now) });
   if (args.includes("--file-request") && other) {
     // the request goes to this repository's backlog: a proposal about another repository's merges is not filed here
     console.log("要望: 別のリポジトリの集計なので起票しない");
   } else if (args.includes("--file-request")) {
     try {
-      console.log(filingLine(req ? await file(req) : null));
+      // the proposals a closed request already answered (same PRs, commits and audits) are not filed again; the exit code is still ps's
+      const { left, decided } = ps.length > 0 ? excludeDecided(ps, await (app.closed ?? (() => closedRequests(REQUEST_TITLE)))()) : { left: [], decided: [] };
+      for (const d of decided) console.log(`要望: 閉じた要望 ${d.refs.join(", ")} と同じ根拠なので起票しない（${d.kind}）`);
+      const req = requestFor(left, { date: day(now) });
+      if (req) console.log(filingLine(await file(req)));
+      else if (ps.length === 0) console.log(filingLine(null));
     } catch (e) {
       console.log(`要望: 起票できなかった（${(e as Error).message}）`);
     }

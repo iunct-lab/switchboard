@@ -41,14 +41,13 @@ A Task often reaches a login while nobody is at the screen. Its code then lasts 
 
 Each Task carries the person's signal in memory for 300 seconds (`ARMED_SEC`). These are signals, each only when the request comes in as the screen's (`screenLook`):
 
-- a reply the person sends to the Task, on the Task's screen or as an answer on the awaiting-decision screen (including an answer the person saves as a policy at the same time; a reply that names a sending Task, or an answer a saved policy gives later, is not one of its own)
-- a reply another Task sends, while that Task still holds a signal: the receiver gets the time the sender has left (it is not extended, and a longer signal of the receiver stays)
+- a reply the person sends to the Task, on the Task's screen or as an answer on the awaiting-decision screen (including an answer the person saves as a policy at the same time; a reply that names a sending Task is never one, and neither is an answer a saved policy gives later)
 - an allow the person gives to the Task's permission request, on the Task's screen or on the approval card of the awaiting-decision screen (a deny, an allow a saved policy gives, an allow over the WebSocket, and a bare call's allow are not)
 - `今すぐ再開` pressed for the Task
 - a press of `ログインする` in the SSO batch, for the one oldest Task it sends on, and the approval of a deploy in the batch, for each Task the person chose
 - a Task the person starts from the screen (the new-Task form and the buttons that start a Task, such as a backlog stage, a schedule's `今すぐ実行`, feedback, or adding and removing a work machine), and a stage Task that the person's answer to a question starts
 
-These continuations are not signals: a dependency resolved or a usage-limit resume that the daemon sends by itself, a reply from another Task that holds no signal, and the "login done" sends to the rest of a batch. A command that asks to show a code without a fresh signal gets 409 `not armed`, nothing is shown, and `device-auth` stops the command. When a command prints its URL first and its code later, the code that follows that same URL and command needs no new signal; any other code does.
+These continuations are not signals: a dependency resolved or a usage-limit resume that the daemon sends by itself, a reply from another Task (whether or not the sending Task holds a signal: a sender's signal is not handed on), and the "login done" sends to the rest of a batch. A command that asks to show a code without a fresh signal gets 409 `not armed`, nothing is shown, and `device-auth` stops the command. When a command prints its URL first and its code later, the code that follows that same URL and command needs no new signal; any other code does.
 
 The 300 seconds are for the path from the person's action to the command, which is expected to take well under a minute. A signal from hours earlier does not show a code that no one is waiting for. The signal runs out by itself; it is not cleared when the runner's process is let go, because delivering the person's reply can do that.
 

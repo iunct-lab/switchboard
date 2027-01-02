@@ -302,6 +302,16 @@ export async function claim(board: Board, pbi: number, takeover: boolean): Promi
 }
 
 /**
+ * The line a refused claim prints. With no holder left (the claim was read back after a release had landed), the claim
+ * is to be made again: there is no holder to name.
+ */
+export function claimMessage(r: { holder: Holder | null; leased?: string }, pbi: number): string {
+  if (r.leased) return r.leased;
+  if (r.holder) return `PBI #${pbi} は別のセッションが実行中（コメント ${r.holder.id}）`;
+  return `PBI #${pbi} は先着を読み直したら持ち主がいなかった（release と重なった）。claim をやり直す`;
+}
+
+/**
  * A release, with the PRs / Issues the PBI waits for when it stopped on an overlap or an unfinished prerequisite
  * (`waits=603, 778`, read back by the backlog). `holder()` skips the list; a later release without it clears the wait.
  */
@@ -674,7 +684,7 @@ if (import.meta.main) {
     if (cmd === "claim") {
       const r = await claim(board, n!, more.includes("--takeover"));
       console.log(JSON.stringify(r, null, 2));
-      if (!r.held) console.log(r.leased ?? `PBI #${n} は別のセッションが実行中（コメント ${r.holder?.id}）`);
+      if (!r.held) console.log(claimMessage(r, n!));
       process.exit(r.held ? 0 : 1);
     } else if (cmd === "release") {
       const r = releaseArgs(more);

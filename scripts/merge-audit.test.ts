@@ -3,8 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { alreadyFiled, filedNumber } from "./file-request";
-import { auditRows, filingLine, formatAudit, formatSince, formatUnsaved, main, formatProposals, gaps, formatGaps, format, parseReverts, period, prViewsOf, proposals, readHistory, requestFor, revertedShas, revertsSince, routeOf, RunError, tally, type Mark, type PrRecord, type Run } from "./merge-audit";
+import { alreadyFiled, type ClosedRequest, filedNumber } from "./file-request";
+import { auditRows, excludeDecided, filingLine, formatAudit, formatSince, formatUnsaved, main, formatProposals, gaps, formatGaps, format, parseReverts, period, prViewsOf, proposalsIn, proposals, readHistory, REQUEST_TITLE, requestFor, revertedShas, revertsSince, routeOf, RunError, tally, type Mark, type PrRecord, type Proposal, type Run } from "./merge-audit";
 import type { MergeHistory } from "../ops-kit/src/merge-records.ts";
 import fx from "./merge-audit.fixture.json";
 
@@ -710,11 +710,25 @@ describe("main", () => {
     return { filed, file: async (r: { title: string; body: string }) => (filed.push(r), { filed: 1 }) };
   };
 
-  /** main with the fixture's app and replayed git: the app's address and key, and its answers, go in. */
-  const run = async (args: string[], file: (r: { title: string; body: string }) => Promise<{ filed: number }>, r: Run = replay().run) => {
-    const a = app();
+  /** The lines main prints, with console.error silenced. */
+  const captured = async <T>(lines: string[], f: () => Promise<T>): Promise<T> => {
+    const log = console.log, err = console.error;
+    console.log = (x: string) => void lines.push(x);
+    console.error = () => {};
     try {
-      return { code: await quiet(() => main(args, r, NOW, file, { env: a.env, fetch: a.f })), urls: a.urls };
+      return await f();
+    } finally {
+      console.log = log;
+      console.error = err;
+    }
+  };
+
+  /** main with the fixture's app and replayed git: the app's address and key, and its answers, go in. `closed`: the closed requests read (none by default). */
+  const run = async (args: string[], file: (r: { title: string; body: string }) => Promise<{ filed: number }>, r: Run = replay().run, closed: () => Promise<ClosedRequest[]> = async () => []) => {
+    const a = app();
+    const lines: string[] = [];
+    try {
+      return { code: await captured(lines, () => main(args, r, NOW, file, { env: a.env, fetch: a.f, closed })), urls: a.urls, lines };
     } finally {
       a.done();
     }
@@ -796,6 +810,43 @@ describe("main", () => {
     expect(filed).toEqual([]);
   });
 
+  test("閉じた要望と同じ根拠: a proposal the closed request already has (its PRs, commits and audits) is not filed again, and the line says which request", async () => {
+    const first = filing();
+    expect((await run(["--since", "2026-09-26", "--until", "2026-10-04", "--file-request"], first.file)).code).toBe(1);
+    expect(first.filed).toHaveLength(1);
+    const kind = /^マージ規則の見直し: (\S+) を聞くへ$/.exec(first.filed[0]!.title)![1];
+    const again = filing();
+    const r = await run(["--since", "2026-09-26", "--until", "2026-10-04", "--file-request"], again.file, replay().run, async () => [{ ref: "#8965", body: first.filed[0]!.body }]);
+    expect(r.code).toBe(1);
+    expect(again.filed).toEqual([]);
+    expect(r.lines).toContain(`要望: 閉じた要望 #8965 と同じ根拠なので起票しない（${kind}）`);
+    expect(r.lines.some((l) => l.startsWith("要望: 起票した"))).toBe(false);
+  });
+
+  test("新しい根拠 (main): a closed request without the proposal's PRs or commits does not cover it, so it is filed", async () => {
+    const first = filing();
+    expect((await run(["--since", "2026-09-26", "--until", "2026-10-04", "--file-request"], first.file)).code).toBe(1);
+    const kind = /^マージ規則の見直し: (\S+) を聞くへ$/.exec(first.filed[0]!.title)![1];
+    // a closed request of the same kind that names another PR (number 1) and no commit: the proposal's evidence is not all in it
+    const other = `- ${kind} を聞くへ（再チェックで自動マージして戻された: #1）`;
+    const again = filing();
+    const r = await run(["--since", "2026-09-26", "--until", "2026-10-04", "--file-request"], again.file, replay().run, async () => [{ ref: "#1", body: other }]);
+    expect(r.code).toBe(1);
+    expect(again.filed).toHaveLength(1);
+    expect(r.lines).toContain("要望: 起票した #1");
+  });
+
+  test("閉じた要望を読めない: the closed requests unread → nothing filed, the line says so, the table and the exit code stay", async () => {
+    const { filed, file } = filing();
+    const r = await run(["--since", "2026-09-26", "--until", "2026-10-04", "--file-request"], file, replay().run, async () => {
+      throw new Error("閉じた要望の一覧が読めない");
+    });
+    expect(r.code).toBe(1);
+    expect(filed).toEqual([]);
+    expect(r.lines.some((l) => l.startsWith("要望: 起票できなかった（閉じた要望の一覧が読めない）"))).toBe(true);
+    expect(r.lines.some((l) => l.startsWith("案: "))).toBe(true);
+  });
+
   test("reads from min(since, until - LOOKBACK_DAYS)", async () => {
     const q = async (args: string[]) => (await run(args, filing().file)).urls[0]!.split("since=")[1];
     // until 2026-10-02 inclusive → ends 2026-10-03; 90 days before is 2026-07-05
@@ -833,5 +884,67 @@ describe("requestFor", () => {
     const title = requestFor([{ kind: "size", evidence: [9], reverts: [], audited: [] }], src)!.title;
     expect(alreadyFiled(title, [{ ref: "#601", title: "モデル一覧の設定化" }, { ref: "#900", title }])).toBe("#900");
     expect(alreadyFiled(title, [{ ref: "#901", title: `${title} / rescue を聞くへ` }])).toBeNull();
+  });
+});
+
+describe("閉じた要望と同じ根拠", () => {
+  const P = REQUEST_TITLE;
+  const C = "c".repeat(33);
+  const closedBody = [
+    "## 要望",
+    "アプリのマージの記録の集計から、merge-gate の分けを変える案が出ました。",
+    "",
+    "- security:tests を聞くへ（再チェックで自動マージして戻された: #7407。戻したコミット: ce6bc1a）",
+    "",
+    "直し方: 採るなら PR で変える。採らないならこの要望を閉じる。",
+    "",
+    "## 解釈メモ",
+    "`security:tests` を聞くへ戻す",
+  ].join("\n");
+  const want: Proposal = { kind: "security:tests", evidence: [7407], reverts: ["ce6bc1a" + C], audited: [] };
+
+  test("閉じた要望と同じ根拠: the proposal lines of a closed request are read; a sentence naming a kind, or a line that does not fit the form, is not", () => {
+    expect(proposalsIn(closedBody)).toEqual([{ kind: "security:tests", evidence: [7407], reverts: ["ce6bc1a"], audited: [] }]);
+    // the audit's mark without its clause (and the reverse) is not a form the request writes
+    expect(proposalsIn("- size を聞くへ（再チェックで自動マージして戻された / 監査の指摘: #1）\n- size を聞くへ（再チェックで自動マージして戻された: #1。監査で指摘: #1）\n- nosuchkind を聞くへ（再チェックで自動マージして戻された: #1）")).toEqual([]);
+    expect(excludeDecided([want], [{ ref: "#8965", body: closedBody }])).toEqual({ left: [], decided: [{ kind: "security:tests", refs: ["#8965"] }] });
+    // a body edited in GitHub's web editor is saved with CRLF line endings
+    expect(excludeDecided([want], [{ ref: "#8965", body: closedBody.replaceAll("\n", "\r\n") }]).left).toEqual([]);
+  });
+
+  test("新しい根拠: a PR, a commit or an audit of the same PR that the closed request does not have makes the proposal new", () => {
+    const closed = [{ ref: "#8965", body: closedBody }];
+    const more: Proposal[] = [
+      { ...want, evidence: [7407, 7500] },
+      { ...want, reverts: [want.reverts[0]!, "d".repeat(40)] },
+      { ...want, audited: [7407] },
+    ];
+    for (const p of more) expect(excludeDecided([p], closed)).toEqual({ left: [p], decided: [] });
+    // the same kind closed under another PR is not this proposal's evidence
+    expect(excludeDecided([{ ...want, evidence: [9] }], closed).left).toHaveLength(1);
+  });
+
+  test("一部だけ同じ根拠: of two kinds, the decided one leaves the request, the other is filed alone", () => {
+    const rescue: Proposal = { kind: "rescue", evidence: [12], reverts: [], audited: [] };
+    const { left, decided } = excludeDecided([want, rescue], [{ ref: "#8965", body: closedBody }]);
+    expect(decided).toEqual([{ kind: "security:tests", refs: ["#8965"] }]);
+    expect(left).toEqual([rescue]);
+    expect(requestFor(left, { date: "2026-01-02" })!.title).toBe(`${P}rescue を聞くへ`);
+  });
+
+  test("requestFor: the body reads back to the proposals it was made from, with and without an audit", () => {
+    const ps: Proposal[] = [
+      { kind: "migration", evidence: [3], reverts: ["abcdef0123456789abcdef0123456789abcdef01"], audited: [] },
+      { kind: "rescue", evidence: [1, 2], reverts: [], audited: [2] },
+    ];
+    const req = requestFor(ps, { date: "2026-01-02" })!;
+    expect(req.title.startsWith(P)).toBe(true);
+    // the body lists them in MERGE_KINDS' order (rescue before migration)
+    expect(proposalsIn(req.body)).toEqual([
+      { kind: "rescue", evidence: [1, 2], reverts: [], audited: [2] },
+      { kind: "migration", evidence: [3], reverts: ["abcdef0"], audited: [] },
+    ]);
+    expect(req.body).toContain("閉じれば、同じ根拠では再び起票しない。新しい戻しか監査の指摘が加わればまた出る");
+    expect(req.body).not.toContain("閉じたあとの次の集計でまた出る");
   });
 });
