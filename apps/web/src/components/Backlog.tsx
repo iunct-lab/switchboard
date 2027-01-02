@@ -659,8 +659,8 @@ function toggle<T>(list: T[], v: T): T[] {
 }
 
 /**
- * The 表示 button and what it opens: open or closed, sort, the stage / type / Priority chips and the title or number
- * search. The one part always on the heading; the conditions it sets are kept by the caller. The closed list is one
+ * The 表示 button and what it opens: open or closed, sort, and the stage / type / Priority chips. Always on the heading,
+ * beside the title or number search; the conditions it sets are kept by the caller. The closed list is one
  * list by the day closed, so it has no layout or stage chips.
  */
 const LAYOUTS: Array<[BacklogView["layout"], string]> = [
@@ -706,7 +706,6 @@ function ViewPicker(props: { view: BacklogView; onChange: (v: BacklogView) => vo
         {!closed && <div className="chips">{chips(STAGES, view.stages, (stages) => ({ ...view, stages }))}</div>}
         <div className="chips">{chips(TYPES, view.types, (types) => ({ ...view, types }))}</div>
         <div className="chips">{chips(PRIORITIES.map((p): [string, string] => [p, p]), view.priorities, (priorities) => ({ ...view, priorities }))}</div>
-        <input type="search" placeholder={t(m.searchPlaceholder)} value={view.query} onChange={(e) => onChange({ ...view, query: e.target.value })} />
         {viewSummary(view) && (
           <button className="ghost" onClick={() => onChange(resetView(view))}>
             {t(m.resetView)}
@@ -872,6 +871,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
           <button className="ghost" disabled={busy !== null} onClick={() => load(true)}>
             {t(m.reload)}
           </button>
+          <input className="backlog-search" type="search" placeholder={t(m.searchPlaceholder)} aria-label={t(m.searchPlaceholder)} value={view.query} onChange={(e) => changeView({ ...view, query: e.target.value })} />
           <ViewPicker view={view} onChange={changeView} />
         </div>
         {summary && (

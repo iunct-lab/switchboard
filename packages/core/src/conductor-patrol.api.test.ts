@@ -3,8 +3,9 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentEvent, AskList, ConductorWatchReply, RunnerAdapter, RunnerSession, Task } from "@switchboard/protocol";
-import { NO_GH, NO_HISTORY, boot, fakeAdapter, fakeGh, j, metaId, startServer, useBacklogDaemon, waitFor } from "./api-test-harness.ts";
+import type { AgentEvent, AskList, ConductOp, ConductorWatchReply, RunnerAdapter, RunnerSession, Task } from "@switchboard/protocol";
+import { NO_GH, NO_HISTORY, STOPPED, boot, fakeAdapter, fakeGh, j, metaId, refreshed, releaseBody, startServer, useBacklogDaemon, waitFor, waitsGh } from "./api-test-harness.ts";
+import type { GhRunner } from "./backlog-gh.ts";
 import { loadConfig } from "./config.ts";
 import type { NudgeRow } from "./db/nudges.ts";
 import { shownNudges } from "./server/conductor-nudges.ts";
@@ -32,7 +33,7 @@ interface Run {
  * The daemon with a runner the test drives and a clock it moves. A patrol's turn answers `plan.answer` (`hold`: it stays
  * under way), a conversation turn of the conductor ends at once, and any other Task stays at work until `ended`.
  */
-async function daemon() {
+async function daemon(gh: GhRunner = fakeGh().gh) {
   const runs: Run[] = [];
   const plan: { answer: string; hold: boolean } = { answer: JSON.stringify({ say: null }), hold: false };
   let sessions = 0;
@@ -55,6 +56,8 @@ async function daemon() {
           return;
         }
         emit({ t: "message.delta", role: "user", text: opts.prompt });
+        // a Task whose prompt says "@ask" waits for an approval, as a Task a person must answer does
+        if (opts.prompt.includes("@ask")) emit({ t: "permission.ask", id: "perm1", kind: "write", tool: "Write", input: {}, detail: "x" });
         if (!opts.cwd.endsWith("/conductor")) return;
         emit({ t: "message.delta", role: "assistant", text: "はい" });
         emit({ t: "session.end", status: "ok" });
@@ -70,7 +73,7 @@ async function daemon() {
     },
   };
   const extra: Partial<StartServerOptions> = { afterCheckMs: CHECK_MS, patrolNow: clock };
-  let base = await boot(fakeGh().gh, adapter, {}, undefined, undefined, extra);
+  let base = await boot(gh, adapter, {}, undefined, undefined, extra);
   const db = () => core!.db;
   db().setSetting("settings", { judge: { enabled: false }, evals: { judge: { enabled: false } }, titles: { auto: false }, maxRunners: 8 });
   /** Several looks. */
@@ -122,7 +125,8 @@ async function daemon() {
   };
   const screen = (path: string, body: unknown, method = "POST") => fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
   const get = <T>(path: string) => fetch(`${base}${path}`).then(j) as Promise<T>;
-  return { runs, plan, clock, db, looks, patrols, patrolRuns, events, written, startAt, advance, ended, restart, screen, get };
+  const press = (seq: number, index: number) => screen("/api/conductor/proposals", { seq, index }).then(j) as Promise<{ ok: boolean; text: string; taskId?: string }>;
+  return { runs, plan, clock, db, base: () => base, looks, patrols, patrolRuns, events, written, startAt, advance, ended, restart, screen, get, press };
 }
 
 test("a patrol runs once an interval with what moved since the one before, and writes only when it has words", async () => {
@@ -242,8 +246,13 @@ test("ten patrols that answer with operations, a permission and proposals start,
   const ws = metaId();
   const fence = (op: object) => `\`\`\`switchboard-conduct\n${JSON.stringify(op)}\n\`\`\``;
   const ops = [{ op: "answer", ask: ask.id, text: "はい" }, { op: "request", workspaceId: ws, text: "要望" }, { op: "start", workspaceId: ws, text: "調べる" }, { op: "send", taskId: asked, text: "続けて" }];
-  d.plan.answer = JSON.stringify({ say: `${ops.map(fence).join("\n")}\n許可の文: PR #12 をマージしてよい`, proposals: [{ op: "start", workspaceId: ws, text: "調べる" }, { op: "send", taskId: asked, text: "続けて" }, { op: "stage", workspaceId: ws, issue: 307, do: "advance", text: "進める" }] });
+  // a send to a Task whose question is open is told as blocked; a request's status check is replaced by its advance; a start stays
+  const questioning = await waitingTask(d, "調べ 承認");
+  d.plan.answer = JSON.stringify({ say: `${ops.map(fence).join("\n")}\n許可の文: PR #12 をマージしてよい`, proposals: [{ op: "stage", workspaceId: ws, issue: 302, do: "check", text: "確かめる" }, { op: "send", taskId: questioning, text: "続けて" }, { op: "start", workspaceId: ws, text: "調べる" }] });
   await d.advance(3 * HOUR);
+  const first = d.written().at(-1)!;
+  expect(first.proposals).toEqual([{ op: "stage", workspaceId: ws, issue: 302, do: "advance", text: expect.stringMatching(/に替えた案です。$/) }, { op: "start", workspaceId: ws, text: "調べる" }]);
+  expect(first.blocked).toEqual([{ op: { op: "send", taskId: questioning, text: "続けて" }, why: expect.any(String), todo: "その Task の問いに答える", askIds: [expect.any(String)] }]);
   const tasks = d.db().listTasks().length;
   const sends = d.db().listEvents(asked).length;
   for (let i = 0; i < 10; i++) {
@@ -254,7 +263,7 @@ test("ten patrols that answer with operations, a permission and proposals start,
   expect(d.written().length).toBeGreaterThanOrEqual(11);
   expect(d.db().listTasks()).toHaveLength(tasks);
   // the Task that asked alone: the others are the conductor's and the daemon's own (summaries)
-  expect(d.runs.filter((r) => !r.cwd.endsWith("/conductor") && !r.cwd.endsWith("/suggest")).map((r) => r.prompt)).toEqual(["調べ 判断"]);
+  expect(d.runs.filter((r) => !r.cwd.endsWith("/conductor") && !r.cwd.endsWith("/suggest")).map((r) => r.prompt)).toEqual(["調べ 判断", "調べ 承認 @ask"]);
   expect(d.db().listEvents(asked)).toHaveLength(sends);
   expect((await asks()).map((a) => a.id)).toEqual([ask.id]);
   expect(d.db().sqlite.query("SELECT count(*) AS n FROM task_grants").get()).toEqual({ n: 0 });
@@ -264,7 +273,7 @@ test("ten patrols that answer with operations, a permission and proposals start,
 test("a message written while a patrol runs starts its turn at once, and the turn is given what the patrols wrote", async () => {
   const d = await daemon();
   await d.startAt("08:00");
-  d.plan.answer = JSON.stringify({ say: "見立て: A を先に", proposals: [{ op: "send", taskId: "task_0123456789ab", text: "テストを直して" }] });
+  d.plan.answer = JSON.stringify({ say: "見立て: A を先に", proposals: [{ op: "start", workspaceId: metaId(), text: "テストを直して" }] });
   await d.ended("調べ A");
   await d.advance(3 * HOUR);
   d.plan.hold = true;
@@ -283,7 +292,7 @@ test("a message written while a patrol runs starts its turn at once, and the tur
   await waitFor(async () => d.db().getTask(task.id)?.status === "done");
   const turn = d.runs.find((r) => r.prompt === "それで進めて")!;
   expect(turn.preamble).toContain("見立て: A を先に");
-  expect(turn.preamble).toContain("task_0123456789ab");
+  expect(turn.preamble).toContain(`${metaId()}`);
   expect(turn.preamble).toContain("テストを直して");
 
   // the daemon stops under the patrol: it counts as a failed one and, 30 minutes passed, is made once more
@@ -357,3 +366,176 @@ test("a changed interval holds from the next patrol, out of range is refused, an
   expect(results).toContainEqual({ app_turns: turns.length, app_tokens: turns.length * 190, app_usd: expect.any(Number) });
   expect(turns).toHaveLength(2);
 }, 30_000);
+
+/** A Task that waits for the person's approval, and the question it asks is listed among the asks. */
+async function waitingTask(d: Awaited<ReturnType<typeof daemon>>, title: string): Promise<string> {
+  const id = core!.tasks.create({ cwd: home!, title, prompt: `${title} @ask`, runner: "claude" }).id;
+  await waitFor(async () => (await d.get<AskList>("/api/asks")).asks.some((a) => a.task?.id === id));
+  return id;
+}
+
+/** A Task whose last turn asked a question of the question tool and ended: a send to it is refused until a turn ends without one. */
+function asking(taskId: string): void {
+  const questions = [{ question: "どちら", header: "方式", multiSelect: false, options: [{ label: "A", description: "" }, { label: "B", description: "" }] }];
+  core!.tasks.record(taskId, { t: "question.ask", id: "q1", questions });
+  core!.tasks.record(taskId, { t: "session.end", status: "ok" });
+}
+
+/** A patrol that answers `proposals` after a move to be told of: returns what it wrote and the event number it holds. */
+async function patrolWith(d: Awaited<ReturnType<typeof daemon>>, proposals: unknown[]) {
+  const before = d.written().length;
+  d.plan.answer = JSON.stringify({ say: "見立て", proposals });
+  d.db().addNudge({ id: `done:p${before}@${d.clock()}`, kind: "done", taskId: null, askId: null, scheduleId: null, workspaceId: metaId(), title: `件 ${before}`, detail: "", auto: false, at: d.clock(), raisedAt: d.clock() + 1, raises: 1, readAt: null, doneAt: null, mark: "", goneAt: null });
+  await d.advance(3 * HOUR);
+  expect(d.written()).toHaveLength(before + 1);
+  const conductor = d.db().conductorTask()!.id;
+  return { ev: d.written().at(-1)!, seq: d.db().listEvents(conductor).at(-1)!.seq, prompt: d.patrolRuns().at(-1)!.prompt };
+}
+/** `inner` with the in-progress 305 holding one open Task that names `src/a.ts`: the open PR of `OVERLAPPING` overlaps it. */
+const overlappingGh = (inner: GhRunner): GhRunner => async (args, cwd) => {
+  const r = await inner(args, cwd);
+  if (!args.find((a) => a.startsWith("query="))?.includes("comments(last:")) return r;
+  const body = JSON.parse(r.stdout);
+  body.data.repository.i305 = { ...body.data.repository.i305, subIssues: { nodes: [{ number: 3051, state: "OPEN", labels: { nodes: [{ name: "type:task" }] }, body: "触る場所: `src/a.ts`", comments: { nodes: [] } }] } };
+  return { ...r, stdout: JSON.stringify(body) };
+};
+const OVERLAPPING = { number: 900, files: ["src/a.ts"], headRefName: "sb/999-x" };
+const ANY_TODO = expect.stringMatching(/^ありません/);
+
+test("startable: each kind of card (a stage, a request, a start, a send) is offered only when it can start, and what cannot start is told as blocked; each offered card starts when pressed", async () => {
+  const d = await daemon();
+  await d.startAt("08:00");
+  const ws = metaId();
+  const stage: ConductOp = { op: "stage", workspaceId: ws, issue: 304, do: "advance", text: "304 を進める" };
+  const request: ConductOp = { op: "request", workspaceId: ws, text: "要望" };
+  const unknown: ConductOp = { op: "send", taskId: "task_000000000000", text: "続けて" };
+  const start: ConductOp = { op: "start", workspaceId: ws, text: "調べる" };
+  const missing: ConductOp = { op: "stage", workspaceId: ws, issue: 999, do: "advance", text: "進める" };
+  const first = await patrolWith(d, [stage, request, unknown]);
+  expect(first.ev.proposals).toEqual([stage, request]);
+  expect(first.ev.blocked).toEqual([{ op: unknown, why: "その id の Task はありません", todo: ANY_TODO, askIds: [] }]);
+  const second = await patrolWith(d, [start, missing]);
+  expect(second.ev.proposals).toEqual([start]);
+  expect(second.ev.blocked).toEqual([{ op: missing, why: "#999 はバックログにありません", todo: ANY_TODO, askIds: [] }]);
+  // the kept ones start when pressed, and the Tasks they start are the ones offered
+  expect([await d.press(first.seq, 0), await d.press(first.seq, 1), await d.press(second.seq, 0)]).toEqual([
+    expect.objectContaining({ ok: true }),
+    expect.objectContaining({ ok: true }),
+    expect.objectContaining({ ok: true }),
+  ]);
+}, 30_000);
+
+test("another stage: a refused stage is replaced by the stage of its Issue that can start, and the sentence says why; a status check that nothing followed is not put in its place", async () => {
+  openPulls = [OVERLAPPING];
+  const d = await daemon(overlappingGh(fakeGh().gh));
+  await d.startAt("08:00");
+  const ws = metaId();
+  // a request's status check is refused; its advance can start
+  const got = await patrolWith(d, [{ op: "stage", workspaceId: ws, issue: 302, do: "check", text: "確かめる" }]);
+  expect(got.ev.proposals).toEqual([{ op: "stage", workspaceId: ws, issue: 302, do: "advance", text: expect.stringMatching(/^「.+」は始められないので（.+）、始められる「.+」に替えた案です。$/) }]);
+  expect(got.ev.blocked).toBeUndefined();
+  expect(await d.press(got.seq, 0)).toMatchObject({ ok: true });
+
+  // the implementation overlaps: its status check is offered once, and not again when nothing followed it
+  const overlap: ConductOp = { op: "stage", workspaceId: ws, issue: 305, do: "advance", text: "305 を進める" };
+  const checkCard = await patrolWith(d, [overlap]);
+  expect(checkCard.ev.proposals).toEqual([{ op: "stage", workspaceId: ws, issue: 305, do: "check", text: expect.any(String) }]);
+  expect(await d.press(checkCard.seq, 0)).toMatchObject({ ok: true });
+  // the check's Task ends its turn: the fake runner does that only when the test says so
+  d.runs.at(-1)!.emit({ t: "session.end", status: "ok" });
+  await waitFor(async () => !d.db().activeStageTask(ws, 305));
+  const held = await patrolWith(d, [overlap]);
+  expect(held.ev.proposals).toEqual([]);
+  expect(held.ev.blocked).toEqual([{ op: overlap, why: expect.stringContaining("重なり: #305"), todo: ANY_TODO, askIds: [] }]);
+}, 60_000);
+
+test("blocked: what holds an operation is told with what the person does, for a release to wait for, a withdrawn prerequisite, an overlap, and a Task that asks", async () => {
+  // 304 waits for a pull request, then for 306, then overlaps an open PR; the fake GitHub answers a PR's state from `states`
+  const states: Record<string, unknown> = { w1126: { __typename: "PullRequest", state: "OPEN" } };
+  let holds: number | null = 1126;
+  const waits = (n: number | null) => waitsGh(n === null ? {} : { i304: [[releaseBody("前提", [n]), STOPPED]] }, states);
+  const fake = {
+    hold: (n: number | null) => void (holds = n),
+    gh: (async (args, cwd) => {
+      const r = await waits(holds).gh(args, cwd);
+      if (holds !== null || !args.find((a) => a.startsWith("query="))?.includes("comments(last:")) return r;
+      const body = JSON.parse(r.stdout);
+      body.data.repository.i304 = { ...body.data.repository.i304, subIssues: { nodes: [{ number: 3041, state: "OPEN", labels: { nodes: [{ name: "type:task" }] }, body: "触る場所: `src/a.ts`", comments: { nodes: [] } }] } };
+      return { ...r, stdout: JSON.stringify(body) };
+    }) as GhRunner,
+  };
+  openPulls = [OVERLAPPING];
+  const d = await daemon(fake.gh);
+  await d.startAt("08:00");
+  const ws = metaId();
+  const asked = await waitingTask(d, "調べ 承認");
+  const ask = (await d.get<AskList>("/api/asks")).asks.find((a) => a.task?.id === asked)!;
+  const release: ConductOp = { op: "stage", workspaceId: ws, issue: 304, do: "advance", text: "304 を進める" };
+  const sending: ConductOp = { op: "send", taskId: asked, text: "続けて" };
+
+  const waiting = await patrolWith(d, [release, sending]);
+  expect(waiting.ev.proposals).toEqual([]);
+  expect(waiting.ev.blocked).toEqual([
+    { op: release, why: expect.stringContaining("マージ待ち"), todo: ANY_TODO, askIds: [] },
+    { op: sending, why: expect.any(String), todo: "その Task の問いに答える", askIds: [ask.id] },
+  ]);
+
+  // the PR is closed without merging: the prerequisite is withdrawn
+  states.w1126 = { __typename: "PullRequest", state: "CLOSED" };
+  await refreshed(d.base(), true);
+  const withdrawn = await patrolWith(d, [release]);
+  // the question the withdrawn prerequisite raised on the Issue holds it first: the answer comes before the line is mended
+  expect(withdrawn.ev.blocked).toEqual([{ op: release, why: expect.stringContaining("取り下げ"), todo: "#304 の問いに答える", askIds: [expect.stringContaining("wait:")] }]);
+
+  // what holds it has a question of the person's: that question is named
+  const holder = (await d.get<AskList>("/api/asks")).asks.find((a) => a.pbi?.number === 306 || a.issue?.number === 306)!;
+  fake.hold(306);
+  await refreshed(d.base(), true);
+  const asked306 = await patrolWith(d, [release]);
+  expect(asked306.ev.blocked).toEqual([{ op: release, why: expect.stringContaining("#306"), todo: expect.stringContaining("#306 の問いに答える"), askIds: expect.arrayContaining([holder.id]) }]);
+
+  // an overlap with no other stage left: a Ready PBI is not checked
+  fake.hold(null);
+  await refreshed(d.base(), true);
+  const overlapped = await patrolWith(d, [release]);
+  expect(overlapped.ev.proposals).toEqual([]);
+  expect(overlapped.ev.blocked).toEqual([{ op: release, why: expect.stringContaining("重なり: #304（PR #900: src/a.ts）"), todo: ANY_TODO, askIds: [] }]);
+}, 60_000);
+
+test("not again: a refused card and a blocked one stay out of the next three patrols, and come back once the state changed; a start refused at its press is held until the Task changes", async () => {
+  const d = await daemon();
+  await d.startAt("08:00");
+  // a Task that has finished: a send to it is a card
+  const finished = await d.ended("調べ 終わり", "終わりました");
+  const sending: ConductOp = { op: "send", taskId: finished, text: "続きを" };
+  const card = await patrolWith(d, [sending]);
+  expect(card.ev.proposals).toEqual([sending]);
+  // it asks before the press: the press is refused with the reason, and the three patrols after it leave the card out
+  asking(finished);
+  const refused = await d.press(card.seq, 0);
+  expect(refused).toMatchObject({ ok: false });
+  const reason = refused.text.slice(refused.text.indexOf(": ") + 2);
+  for (let i = 0; i < 3; i++) {
+    // the same reason as the press gave: it is not offered, nor told as blocked again
+    const p = await patrolWith(d, [sending]);
+    expect(p.ev).toEqual({ t: "conduct.patrol", morning: false, text: "見立て", proposals: [] });
+  }
+  expect(d.patrolRuns().at(-1)!.prompt).toContain("断られて状態が変わっていない案（書かない）");
+  // the question is answered: the send can start, and it is offered once
+  core!.tasks.record(finished, { t: "session.end", status: "ok" });
+  const back = await patrolWith(d, [sending]);
+  expect(back.ev.proposals).toEqual([sending]);
+  expect(back.ev.blocked).toBeUndefined();
+
+  // a start refused at its press (its judgement passed before it) is held until the Task it went to changes
+  const other = await d.ended("調べ 別", "別の結論");
+  const held: ConductOp = { op: "send", taskId: other, text: "別の続き" };
+  const made = await patrolWith(d, [held]);
+  core!.tasks.record(d.db().conductorTask()!.id, { t: "conduct.result", op: "send", ok: false, text: "Task に渡せませんでした: 一時的に", taskId: other, proposal: { seq: made.seq, index: 0 }, atStart: true });
+  const after = await patrolWith(d, [held]);
+  expect(after.ev.proposals).toEqual([]);
+  await Bun.sleep(5);
+  d.db().updateTask(other, { title: "調べ 別（直した）" });
+  const changed = await patrolWith(d, [held]);
+  expect(changed.ev.proposals).toEqual([held]);
+}, 60_000);

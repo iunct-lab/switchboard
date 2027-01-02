@@ -48,7 +48,11 @@ export function hideConductFences(text: string): string {
 }
 
 type Said = Extract<Item, { kind: "user" | "assistant" | "note" | "end" }>;
-export type ResultRow = { kind: "result"; key: string; at: number; ok: boolean; text: string; workspaceId?: string; taskId?: string; askId?: string; shows?: ShownAsk[] };
+/**
+ * A refused press's next proposal, as the screen holds it: `done` = a press of it succeeded. `todo`: what the person can do
+ * when there is no next proposal. Its key is the event number of the result.
+ */
+export type ResultRow = { kind: "result"; key: string; at: number; ok: boolean; text: string; workspaceId?: string; taskId?: string; askId?: string; shows?: ShownAsk[]; next?: { op: ConductOp; done: boolean }; todo?: string };
 /** A question drawn under a result, with the choice the conductor read from the person's words. */
 export type ShownAsk = NonNullable<Extract<AgentEvent, { t: "conduct.result" }>["shows"]>[number];
 /** The end of a Task the conductor started or told (`conduct.return`). `text` is another Task's words: shown, never read. */
@@ -60,11 +64,13 @@ export type ReportsRow = { kind: "reports"; key: string; at: number; reports: Re
 export type CutRow = { kind: "cut"; key: string; at: number } & Pick<Extract<AgentEvent, { t: "conduct.cut" }>, "by" | "exchanges">;
 /** The line 「ここから未読」; `n` = how many of what arrived lies below it unread. A mark of the screen, not of the conversation. */
 export type UnreadRow = { kind: "unread"; key: string; n: number };
+/** An operation a patrol could not offer, what holds it, what the person does, and the person's questions that answer it. */
+export type PatrolBlocked = { op: ConductOp; why: string; todo: string; askIds: string[] };
 /**
  * What the conductor wrote at a patrol (`conduct.patrol`), each row its own. A proposal is named by `seq` and its place;
  * `done`: a press of it succeeded, by the record.
  */
-export type PatrolRow = { kind: "patrol"; key: string; seq: number; at: number; morning: boolean; text: string; proposals: Array<{ op: ConductOp; done: boolean }> };
+export type PatrolRow = { kind: "patrol"; key: string; seq: number; at: number; morning: boolean; text: string; proposals: Array<{ op: ConductOp; done: boolean }>; blocked?: PatrolBlocked[] };
 export type ConductorRow = Said | ResultRow | ReportsRow | ReturnRow | CutRow | PatrolRow | UnreadRow;
 /** Where the unread line goes (`unreadFrom`), and the read position it was decided by. */
 export type UnreadLine = { from: number; readSeq: number };
@@ -218,9 +224,9 @@ function rowsOf(events: EventEnvelope[], carried: ReadonlySet<string>): Conducto
     }
     if (ev.t === "conduct.report") results.push({ kind: "reports", key: String(e.seq), at: e.ts, reports: [ev], looks: ev.look.length ? 1 : 0 });
     else if (ev.t === "conduct.cut") results.push({ kind: "cut", key: String(e.seq), at: e.ts, by: ev.by, exchanges: ev.exchanges });
-    else if (ev.t === "conduct.patrol") results.push({ kind: "patrol", key: String(e.seq), seq: e.seq, at: e.ts, morning: ev.morning, text: ev.text, proposals: ev.proposals.map((op, i) => ({ op, done: carried.has(`${e.seq}:${i}`) })) });
+    else if (ev.t === "conduct.patrol") results.push({ kind: "patrol", key: String(e.seq), seq: e.seq, at: e.ts, morning: ev.morning, text: ev.text, proposals: ev.proposals.map((op, i) => ({ op, done: carried.has(`${e.seq}:${i}`) })), ...(ev.blocked ? { blocked: ev.blocked } : {}) });
     else if (ev.t === "conduct.return") results.push({ kind: "return", key: String(e.seq), at: e.ts, taskId: ev.taskId, title: ev.title, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), status: ev.status, asks: ev.asks, text: ev.text, cut: ev.cut });
-    else results.push({ kind: "result", key: String(e.seq), at: e.ts, ok: ev.ok, text: ev.text, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), ...(ev.taskId ? { taskId: ev.taskId } : {}), ...(ev.askId ? { askId: ev.askId } : {}), ...(ev.shows ? { shows: ev.shows } : {}) });
+    else results.push({ kind: "result", key: String(e.seq), at: e.ts, ok: ev.ok, text: ev.text, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), ...(ev.taskId ? { taskId: ev.taskId } : {}), ...(ev.askId ? { askId: ev.askId } : {}), ...(ev.shows ? { shows: ev.shows } : {}), ...(ev.next ? { next: { op: ev.next, done: carried.has(`${e.seq}:0`) } } : {}), ...(ev.todo ? { todo: ev.todo } : {}) });
     if (!replying(part.at(-1)?.ev)) fold();
   }
   fold();
@@ -331,7 +337,7 @@ export function rowText(row: ConductorRow, places: Places = { workspaces: [], ta
     case "end":
       return transcriptMarkdown([row], t(home.conductorName));
     case "result":
-      return `${row.ok ? "✓" : "✕"} ${row.text}`;
+      return [`${row.ok ? "✓" : "✕"} ${row.text}`, ...(row.next || row.todo ? [`${t(home.conductorNextLabel)}: ${row.todo ?? t(row.next?.done ? home.conductorNextRan : home.conductorNextBelow)}`] : [])].join("\n");
     case "reports":
       return row.reports.map(reportText).join("\n\n");
     case "return":
@@ -343,6 +349,7 @@ export function rowText(row: ConductorRow, places: Places = { workspaces: [], ta
         t(patrolHead(row)),
         row.text,
         ...row.proposals.map((x) => [`${t(home.patrolProposal, { kind: proposalSays(x.op).kind })}`, copiedTarget(x.op, places), proposalText(x.op), ...(x.done ? [t(home.patrolRan)] : [])].filter(Boolean).join("\n")),
+        ...(row.blocked ?? []).map((b) => [t(home.patrolBlockedHead, { to: copiedTarget(b.op, places) }), `${t(home.patrolBlockedWhy)}: ${b.why}`, `${t(home.patrolBlockedTodo)}: ${b.todo}`].join("\n")),
       ].join("\n\n");
     case "unread":
       return t(home.conductorUnread, { n: row.n });

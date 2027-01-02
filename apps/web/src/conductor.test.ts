@@ -5,6 +5,7 @@ import { myTurnAsks, type AgentEvent, type Ask, type ConductOp, type EventEnvelo
 import { unanswered } from "../../../packages/core/src/asks.ts";
 import { needsItems } from "./asks.ts";
 import { ConductorPatrol } from "./components/ConductorPatrol.tsx";
+import { Result } from "./components/Conductor.tsx";
 import { ConductorReports } from "./components/ConductorReports.tsx";
 import { ConductorReturn } from "./components/ConductorReturn.tsx";
 import { NeedsRow } from "./components/NeedsList.tsx";
@@ -428,4 +429,96 @@ test("the questions of results in a row are drawn together under the last, and o
   const shows = (events: EventEnvelope[]) => conductorRows(events).flatMap((r) => (r.kind === "result" ? [r.shows ?? []] : []));
   expect(shows(log(result([{ askId: "a", choice: "A" }]), result([{ askId: "b" }]), result([{ askId: "a" }])))).toEqual([[], [], [{ askId: "a", choice: "A" }, { askId: "b" }]]);
   expect(shows(log(result([{ askId: "a" }, { askId: "b" }]), said("user", "もう一度"), result([{ askId: "a" }])))).toEqual([[{ askId: "b" }], [{ askId: "a" }]]);
+});
+
+const stageOp = (issue: number, act: "advance" | "check" | "close" = "check"): ConductOp => ({ op: "stage", workspaceId: "ws_1", issue, do: act, text: "確かめてください" });
+const blockedOf = (over: Partial<{ op: ConductOp; why: string; todo: string; askIds: string[] }> = {}) => ({ op: stageOp(1054), why: "前提: #1054（PR #1126 リリース待ち）", todo: "ありません。", askIds: [], ...over });
+const patrolBlocked = (blocked: ReturnType<typeof blockedOf>[], over: Partial<Extract<AgentEvent, { t: "conduct.patrol" }>> = {}): AgentEvent => patrolled({ proposals: [], blocked, ...over });
+
+test("a blocked operation is kept in its patrol's row; a patrol without one keeps the row it had", () => {
+  const [row] = patrolRows(log(patrolBlocked([blockedOf({ askIds: ["ask_1"] })])));
+  expect(row!.blocked).toEqual([blockedOf({ askIds: ["ask_1"] })]);
+  expect(patrolRows(log(patrolled()))[0]).not.toHaveProperty("blocked");
+});
+
+test("a blocked card has no button to run, says what stops it and what the person does, and draws both as words, never as markup", () => {
+  const html = drawPatrol(patrolBlocked([blockedOf({ why: "**前提**: <b>#1054</b>", todo: "[読む](https://example.com/x) をする" })]));
+  for (const s of ["いまは始められません: demo #1054", "止めているもの", "あなたがすること", "**前提**: &lt;b&gt;#1054&lt;/b&gt;", "[読む](https://example.com/x) をする"]) expect(html).toContain(s);
+  expect(html).not.toContain("<b>#1054");
+  expect(html).not.toContain("<strong>前提");
+  expect(html).not.toContain('data-do="run"');
+  expect(html).not.toContain('href="https://example.com/x"');
+});
+
+test("a blocked card opens its questions in one press, its Issue for a stage and its Task for a send, and has no button for what it has neither", () => {
+  const html = drawPatrol(patrolBlocked([blockedOf({ askIds: ["ask_1", "ask_2"] })]));
+  expect(html).toContain('data-do="asks"');
+  expect(html).toMatch(/<a [^>]*href="[^"]*ws_1\/1054"[^>]*>Issue を開く<\/a>/);
+  // no question: no button to open one
+  expect(drawPatrol(patrolBlocked([blockedOf()]))).not.toContain('data-do="asks"');
+  const sent = drawPatrol(patrolBlocked([{ op: { op: "send", taskId: "task_a1", text: "x" }, why: "返事待ち", todo: "答えてください", askIds: [] }]));
+  expect(sent).toContain('data-do="open"');
+  expect(sent).toContain("Task を開く");
+  expect(sent).not.toContain("Issue を開く");
+  // a request has no number yet, so there is no Issue to open
+  const asked = drawPatrol(patrolBlocked([{ op: { op: "request", workspaceId: "ws_1", text: "x" }, why: "w", todo: "t", askIds: [] }]));
+  expect(asked).not.toContain("Issue を開く");
+  expect(asked).not.toMatch(/<button[^>]*data-do=/);
+});
+
+test("a patrol's copy names a blocked operation with its place, what stops it and what the person does, after its proposals", () => {
+  const [row] = conductorRows(log(patrolBlocked([blockedOf({ askIds: ["ask_1"] })])));
+  const copy = rowText(row!, names);
+  expect(copy.split("\n").slice(-3)).toEqual(["いまは始められません: demo #1054", "止めているもの: 前提: #1054（PR #1126 リリース待ち）", "あなたがすること: ありません。"]);
+  // the copy of a patrol without a blocked operation is what it was
+  expect(rowText(conductorRows(log(patrolled({ proposals: [] })))[0]!, names)).toBe("指揮（見回り）\n\n状況タブの調査が止まっています");
+});
+
+test("a refused press with a next proposal keeps it, and the next is done once its press succeeded, also on the other side of the unread line", () => {
+  const next = stageOp(6941, "check");
+  const refused: AgentEvent = { t: "conduct.result", op: "stage", ok: false, text: "重なりがあります", proposal: { seq: 1, index: 0 }, next };
+  const shown = (events: EventEnvelope[]) => conductorRows(events).filter((r): r is ResultRow => r.kind === "result");
+  expect(shown(log(patrolled({ proposals: [send] }), refused))[0]).toEqual({ kind: "result", key: "2", at: 1_001, ok: false, text: "重なりがあります", next: { op: next, done: false } });
+  const pressed = log(patrolled({ proposals: [send] }), refused, { t: "conduct.result", op: "stage", ok: true, text: "始めました", proposal: { seq: 2, index: 0 } });
+  expect(shown(pressed)[0]!.next).toEqual({ op: next, done: true });
+  expect(rowText(shown(pressed)[0]!)).toBe("✕ 重なりがあります\n次にできること: 下の案を実行しました");
+  expect(conductorRows(pressed, { from: 2, readSeq: 1 }).filter((r): r is ResultRow => r.kind === "result" && r.key === "2")[0]!.next).toEqual({ op: next, done: true });
+  // a refused press that did not succeed leaves the next one to press
+  expect(shown(log(patrolled({ proposals: [send] }), refused, { t: "conduct.result", op: "stage", ok: false, text: "また断られました", proposal: { seq: 2, index: 0 } }))[0]!.next).toEqual({ op: next, done: false });
+});
+
+test("a refused result without a next proposal keeps what the person does, and is copied with it", () => {
+  const refused: AgentEvent = { t: "conduct.result", op: "stage", ok: false, text: "前提が取り下げられました", todo: "止めているもの: 前提。あなたがすること: 何もありません。" };
+  const [row] = conductorRows(log(refused)) as ResultRow[];
+  expect(row).toEqual({ kind: "result", key: "1", at: 1_000, ok: false, text: "前提が取り下げられました", todo: "止めているもの: 前提。あなたがすること: 何もありません。" });
+  expect(rowText(row!)).toBe("✕ 前提が取り下げられました\n次にできること: 止めているもの: 前提。あなたがすること: 何もありません。");
+  // a result without either is copied as it was
+  expect(rowText(conductorRows(log({ t: "conduct.result", op: "stage", ok: false, text: "断られました" }))[0]!)).toBe("✕ 断られました");
+});
+
+test("a refused result with a next proposal draws that proposal's card under it, pressed once, and says what to do next when there is none", () => {
+  const next = stageOp(6941, "check");
+  const draw = (events: EventEnvelope[]) => {
+    const row = conductorRows(events).find((r): r is ResultRow => r.kind === "result")!;
+    return renderToStaticMarkup(createElement(Result, { row, onError: () => undefined, asks: null, workspaces: names.workspaces as never, tasks: names.tasks as never, onOpenTask: () => undefined, onOpenAsks: () => undefined }));
+  };
+  const refused: AgentEvent = { t: "conduct.result", op: "stage", ok: false, text: "重なりがあります", proposal: { seq: 1, index: 0 }, next };
+  const html = draw(log(patrolled({ proposals: [send] }), refused));
+  expect(html).toContain("重なりがあります");
+  expect(html).toContain("次にできること");
+  expect(html).toContain("下の案を押すと始まります");
+  expect(html).toContain('data-proposal="2:0"');
+  expect(runButton(html)).toContain(">状況を確かめる</button>");
+  expect(runButton(html)).not.toContain("disabled");
+  // pressed once: the card says so, and has no button
+  const pressed = draw(log(patrolled({ proposals: [send] }), refused, { t: "conduct.result", op: "stage", ok: true, text: "始めました", proposal: { seq: 2, index: 0 } }));
+  expect(pressed).toContain("実行しました");
+  expect(runButton(pressed)).toBeUndefined();
+  expect(pressed).toContain("下の案を実行しました");
+  expect(pressed).not.toContain("下の案を押すと始まります");
+  // no next: what the person does is said, and no card is drawn
+  const todo = draw(log({ t: "conduct.result", op: "stage", ok: false, text: "前提が取り下げられました", todo: "止めているもの: 前提。あなたがすること: 何もありません。" }));
+  expect(todo).toContain("次にできること");
+  expect(todo).toContain("止めているもの: 前提。あなたがすること: 何もありません。");
+  expect(todo).not.toContain("data-proposal");
 });

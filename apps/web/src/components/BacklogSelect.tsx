@@ -17,7 +17,12 @@ export function SelectBox(props: { item: BacklogItem }) {
   const { item: i } = props;
   if (!selectable(i)) return null;
   const on = selected.some((e) => e.workspaceId === i.workspaceId && e.number === i.number);
-  return <input type="checkbox" className="select-box" data-select={`${i.workspaceId}:${i.number}`} aria-label={t(m.selectBox)} checked={on} onChange={() => toggle({ workspaceId: i.workspaceId, number: i.number })} />;
+  // the box sits in a label: its pressable area is the label's (32px on a phone's list row), the box itself stays 18px
+  return (
+    <label className="select-hit">
+      <input type="checkbox" className="select-box" data-select={`${i.workspaceId}:${i.number}`} aria-label={t(m.selectBox)} checked={on} onChange={() => toggle({ workspaceId: i.workspaceId, number: i.number })} />
+    </label>
+  );
 }
 
 /**

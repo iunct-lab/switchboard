@@ -2,7 +2,7 @@
  * What the conductor's runner is given with a turn, built from the app's records: the current state, held under a size,
  * and, when a new session takes over, the fixed instructions and the last exchanges. Also says when one does.
  */
-import { MAX_NOTIFY_TEXT, myTurnAsks, type AgentEvent, type Ask, type ConductorSettings, type NotifyRule, type Task, type Workspace } from "@switchboard/protocol";
+import { MAX_NOTIFY_TEXT, myTurnAsks, type AgentEvent, type Ask, type ConductOp, type ConductorSettings, type NotifyRule, type Task, type Workspace } from "@switchboard/protocol";
 import { CONDUCTOR_PROMPT } from "./conductor-prompt.ts";
 import { hidesNudges } from "./conductor-rules.ts";
 import { isConfigAsk } from "./server/workspace-config.ts";
@@ -48,10 +48,11 @@ export const patrolsOf = (events: Array<{ ev: AgentEvent; ts: number; seq: numbe
 
 /** How many of the newest patrols the state holds. */
 const PATROLS = 2;
-const proposalLine = (p: ConductPatrol["proposals"][number], ran: boolean, n: number) => {
-  const to = p.op === "show" ? "問い" : p.op === "send" ? p.taskId : p.op === "answer" ? p.ask : p.op === "notify" ? "知らせ方" : `${p.workspaceId}${"issue" in p && p.issue !== undefined ? ` #${p.issue}` : ""}${p.op === "stage" ? ` ${p.do}` : ""}`;
-  return `  ${ran ? "案（利用者がボタンで実行済み）" : "案"}: ${p.op} ${clip(to, n)} — ${clip(("text" in p && p.text) || "", n)}`;
-};
+/** What an operation is about, in a line: a Task, a question, an Issue of a workspace, or the way of telling. */
+export const opTarget = (p: ConductOp): string => (p.op === "show" ? "問い" : p.op === "send" ? p.taskId : p.op === "answer" ? p.ask : p.op === "notify" ? "知らせ方" : `${p.workspaceId}${"issue" in p && p.issue !== undefined ? ` #${p.issue}` : ""}${p.op === "stage" ? ` ${p.do}` : ""}`);
+const proposalLine = (p: ConductPatrol["proposals"][number], ran: boolean, n: number) => `  ${ran ? "案（利用者がボタンで実行済み）" : "案"}: ${p.op} ${clip(opTarget(p), n)} — ${clip(("text" in p && p.text) || "", n)}`;
+/** What a patrol could not offer: the operation, what stops it and what the person does. */
+const blockedLine = (b: NonNullable<ConductPatrol["blocked"]>[number], n: number) => `  始められない: ${b.op.op} ${clip(opTarget(b.op), n)} — 止めているもの: ${clip(b.why, n)}。あなたがすること: ${clip(b.todo, n)}`;
 
 /** A question words may not answer: what it allows has to be seen on its button (a tool approval, a grant, a change of settings). */
 export const buttonsOnly = (a: Ask): boolean => a.kind === "approval" || a.grant !== null || a.grants.some((g) => g !== null) || isConfigAsk(a.id);
@@ -189,7 +190,7 @@ export function situationOf({ asks, workspaces, tasks, results, returns = [], re
       `workspace: ${workspaces.length} 件`,
       ...lines(workspaces, WORKSPACES, (w) => `- ${w.id} ${clip(w.name, short)}`),
       ...(rules.length ? ["利用者が決めた知らせ方（消すのは画面のボタン）:", ...rules.map((r) => ruleLine(r, MAX_NOTIFY_TEXT))] : []),
-      ...(patrols.length ? ["直近の見回りで書いたこと（新しい順。案は利用者が頼むまで実行しない）:", ...patrols.slice(-PATROLS).reverse().flatMap((p) => [`- ${new Date(p.at + 9 * 3600_000).toISOString().slice(5, 16).replace("T", " ")}${p.morning ? " 朝" : ""}: ${clip(p.text, n * 3)}`, ...p.proposals.map((x, i) => proposalLine(x, p.ran.includes(i), n))])] : []),
+      ...(patrols.length ? ["直近の見回りで書いたこと（新しい順。案は利用者が頼むまで実行しない）:", ...patrols.slice(-PATROLS).reverse().flatMap((p) => [`- ${new Date(p.at + 9 * 3600_000).toISOString().slice(5, 16).replace("T", " ")}${p.morning ? " 朝" : ""}: ${clip(p.text, n * 3)}`, ...p.proposals.map((x, i) => proposalLine(x, p.ran.includes(i), n)), ...(p.blocked ?? []).map((b) => blockedLine(b, n))])] : []),
       `動いている Task: ${tasks.length} 件`,
       ...lines(tasks, RUNNING, (t) => `- ${t.id} ${clip(t.title, short)}（${(t.workspaceId && nameOf.get(t.workspaceId)) || "workspace なし"}・${t.status}）`),
       ...(reports.length ? ["会話に報告した、終わった PBI（新しい順）:", ...reports.slice(-REPORTS).reverse().map((r) => `- [${clip(r.workspaceName, short)}] #${r.pbi.number} ${clip(r.pbi.title, short)}（${r.state === "closed" ? "閉じた" : "確認中"}）`)] : []),
