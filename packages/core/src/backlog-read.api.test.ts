@@ -3,7 +3,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, Backlog, BacklogEstimate, BacklogIssuePage, BacklogIssueDetail, BacklogSource, RunnerAdapter, Task, TaskOverview } from "@switchboard/protocol";
+import type { AgentEvent, Backlog, BacklogEstimate, BacklogIssuePage, BacklogIssueDetail, BacklogQueue, BacklogSource, RunnerAdapter, Task, TaskOverview } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { IDLE_TIMEOUT_SECONDS, startServer, type CoreServer } from "./server.ts";
 import { Db } from "./db.ts";
@@ -16,7 +16,7 @@ import type { GhRunner } from "./backlog-gh.ts";
 import { storedIssueHeads, readStoredIssue } from "./backlog-stored.ts";
 import { answerStoredDecision, editStoredIssue } from "./backlog-edit.ts";
 import { currentAsks } from "./server/asks.ts";
-import { FAKE_ORIGIN, backlogNextSchedule, boot, closeTried, decisions, detailOf, fakeGh, fixtureStage, holdingClaude, metaId, overlapReadyGh, pages, patch, raw, refreshed, runSchedule, start, startedTasks, useBacklogDaemon } from "./api-test-harness.ts";
+import { FAKE_ORIGIN, STOPPED, moreReadyGh, backlogNextSchedule, boot, closeTried, decisions, detailOf, fakeGh, fixtureStage, holdingClaude, metaId, overlapReadyGh, pages, patch, raw, refreshed, releaseBody, runSchedule, start, startedTasks, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -817,4 +817,113 @@ test("the read of the questions lets a waiting request in between the list and t
   } as unknown as Parameters<typeof currentAsks>[0];
   await expect(currentAsks(sc)).rejects.toThrow("seen enough");
   expect(inBetween!).toBe(true);
+});
+
+/* ---------- a PBI's row on its page (?row=1) ---------- */
+
+/** The queue view's own parts; imported by a variable path, since the web's files are not in core's type check. */
+const WEB_QUEUE = "../../../apps/web/src/backlogQueue.ts";
+
+/** The row of `n` as its page reads it (`?page=1&row=1`). */
+const rowOf = async (base: string, n: number) => ((await (await fetch(`${base}/api/backlog/${n}?workspaceId=${metaId()}&page=1&row=1`)).json()) as BacklogIssueDetail).row!;
+
+/** A stage Task of `issue` that runs now (status running, its turn open), as the running Task the list and the queue see. */
+function runningStageTask(id: string, issue: number, createdAt: number): void {
+  core!.db.sqlite
+    .query("INSERT INTO tasks (id, workspace_id, title, runner, cwd, scope, status, created_at, updated_at, status_at, stage_issue, stage_action) VALUES (?, ?, ?, 'claude', '/w', '[]', 'running', ?, ?, ?, ?, 'complete')")
+    .run(id, metaId(), `#${issue} 実装: ${id}`, createdAt, createdAt, createdAt, issue);
+  core!.db.appendEventAt(id, estimateStart(), createdAt);
+}
+
+test("GET /api/backlog/:number?row=1: a PBI's row is the list's own row, with or without a stage Task running; without row=1 it is null; with change=1 it is 400", async () => {
+  const base = await boot(fakeGh().gh);
+  runningStageTask("tsk_row_running", 305, Date.now() - MIN_MS);
+  const rows = ((await (await fetch(`${base}/api/backlog`)).json()) as Backlog).items.filter((i) => i.workspaceId === metaId());
+  expect(rows.length).toBeGreaterThan(2);
+  expect(rows.find((i) => i.number === 305)!.activeTaskId).toBe("tsk_row_running");
+  for (const item of rows) expect((await rowOf(base, item.number)).item).toEqual(item);
+  expect((await detailOf(base, 305)).row).toBeNull();
+  expect((await fetch(`${base}/api/backlog/305?workspaceId=${metaId()}&page=1&row=1&change=1`)).status).toBe(400);
+});
+
+test("GET /api/backlog/:number?row=1: in a workspace of 240 rows each row is the list's row, the running one and the queued one included", async () => {
+  const base = await boot(moreReadyGh(...Array.from({ length: 232 }, (_, k) => 1000 + k)));
+  runningStageTask("tsk_big_running", 1005, Date.now() - MIN_MS);
+  const rows = ((await (await fetch(`${base}/api/backlog`)).json()) as Backlog).items.filter((i) => i.workspaceId === metaId());
+  expect(rows.length).toBeGreaterThanOrEqual(240);
+  expect(await fetch(`${base}/api/backlog/queue`, { method: "PUT", body: JSON.stringify({ items: [{ workspaceId: metaId(), number: 1003 }, { workspaceId: metaId(), number: 1005 }, { workspaceId: metaId(), number: 1007 }], concurrency: 2 }) }).then((r) => r.status)).toBe(200);
+  for (const item of rows) {
+    const row = await rowOf(base, item.number);
+    expect(row.item).toEqual(item);
+  }
+  expect((await rowOf(base, 1005)).queuePlace).toBeNull();
+  expect((await rowOf(base, 1003)).queuePlace).toBe(1);
+  expect((await rowOf(base, 1007)).queuePlace).toBe(2);
+}, 120_000);
+
+test("GET /api/backlog/:number?row=1: a closed PBI and a child Task have no item in the list, and no queue place", async () => {
+  const base = await boot(fakeGh().gh);
+  storeClosedPbi(77001, 3, 1);
+  expect(await rowOf(base, 77001)).toEqual({ item: null, related: [], queuePlace: null });
+  expect((await rowOf(base, 30500)).item).toBeNull();
+});
+
+test("GET /api/backlog/:number?row=1: the queue place counts the waiting entries in order; a running one and one not queued have none", async () => {
+  const base = await boot(fakeGh().gh);
+  runningStageTask("tsk_queue_running", 304, Date.now() - MIN_MS);
+  const entry = (number: number) => ({ workspaceId: metaId(), number });
+  expect((await fetch(`${base}/api/backlog/queue`, { method: "PUT", body: JSON.stringify({ items: [entry(304), entry(305), entry(307)], concurrency: 2 }) })).status).toBe(200);
+  expect((await rowOf(base, 304)).queuePlace).toBeNull();
+  expect((await rowOf(base, 305)).queuePlace).toBe(1);
+  expect((await rowOf(base, 307)).queuePlace).toBe(2);
+  expect((await rowOf(base, 30500)).queuePlace).toBeNull();
+});
+
+test("GET /api/backlog/:number?row=1: the queue place is the queue view's number also when the running entry's workspace is no longer read", async () => {
+  const base = await boot(fakeGh().gh);
+  runningStageTask("tsk_queue_unread", 304, Date.now() - MIN_MS);
+  const { queueSections } = (await import(WEB_QUEUE)) as { queueSections: (queue: BacklogQueue, items: Backlog["items"]) => { waiting: Array<{ entry: { number: number | null } }> } };
+  const items = [304, 305].map((number) => ({ workspaceId: metaId(), number }));
+  expect((await fetch(`${base}/api/backlog/queue`, { method: "PUT", body: JSON.stringify({ items, concurrency: 2 }) })).status).toBe(200);
+  const shown = async () => {
+    const list = (await (await fetch(`${base}/api/backlog`)).json()) as Backlog;
+    const queue = (await (await fetch(`${base}/api/backlog/queue`)).json()) as BacklogQueue;
+    return queueSections(queue, list.items).waiting.findIndex((r) => r.entry.number === 305) + 1;
+  };
+  expect(await shown()).toBe(1);
+  expect((await rowOf(base, 305)).queuePlace).toBe(1);
+  core!.db.setWorkspaceDevFlow(metaId(), false);
+  // the list has no row that says 304 runs, so the queue view counts it as waiting
+  expect(await shown()).toBe(2);
+  expect((await rowOf(base, 305)).queuePlace).toBe(2);
+});
+
+test("GET /api/backlog/:number?row=1: related holds the PBIs its waits lead to, two steps on and no further; an unrelated PBI and a cycle do not add", async () => {
+  const states = { w304: { __typename: "Issue", state: "OPEN" }, w305: { __typename: "Issue", state: "OPEN" } };
+  const base = await boot(waitsGh({ i307: [[releaseBody("後回し", [304]), STOPPED]], i304: [[releaseBody("後回し", [305]), STOPPED]] }, states).gh);
+  const row = await rowOf(base, 307);
+  expect(row.item!.number).toBe(307);
+  expect(row.item!.waits.map((w) => w.number)).toEqual([304]);
+  expect(row.related.map((i) => i.number).sort()).toEqual([304, 305]);
+  expect(row.related.some((i) => i.number === 307)).toBe(false);
+  // the PBI waiting back on the first one: a cycle stops, and 305 (not waited for by 307's chain) is not added
+  const cycle = await boot(waitsGh({ i307: [[releaseBody("後回し", [304]), STOPPED]], i304: [[releaseBody("後回し", [307]), STOPPED]] }, states).gh);
+  expect((await rowOf(cycle, 307)).related.map((i) => i.number)).toEqual([304]);
+});
+
+test("GET /api/backlog/:number?row=1: a row with a wait, a prerequisite or an overlap is the list's row, and the overlap's PBI is in related while one on other files is not", async () => {
+  const listed = async (base: string, n: number) => ((await (await fetch(`${base}/api/backlog`)).json()) as Backlog).items.find((i) => i.workspaceId === metaId() && i.number === n)!;
+  const base = await boot(overlapReadyGh({ 304: "src/a.ts", 309: "src/a.ts", 310: "src/c.ts" }, { 309: "触る場所: `src/a.ts`\n\n**前提**: #304" }), holdingClaude().adapter);
+  expect((await start(base, 304, { action: "complete" })).status).toBe(201);
+  const item = await listed(base, 309);
+  expect(item.overlap?.hits.map((h) => h.pbi)).toEqual([304]);
+  expect(item.prereqs.map((p) => p.number)).toEqual([304]);
+  const row = await rowOf(base, 309);
+  expect(row.item).toEqual(item);
+  expect(row.related).toEqual([await listed(base, 304)]);
+  expect(row.related[0]!.activeTaskId).not.toBeNull();
+  const waiting = await boot(waitsGh({ i307: [[releaseBody("後回し", [304]), STOPPED]] }, { w304: { __typename: "Issue", state: "OPEN" } }).gh);
+  const waits = await listed(waiting, 307);
+  expect(waits.waits.length).toBe(1);
+  expect((await rowOf(waiting, 307)).item).toEqual(waits);
 });

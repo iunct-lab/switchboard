@@ -10,6 +10,7 @@ import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asks
 import { asksInScope } from "./scope.ts";
 import { TIER_LABEL, TIER_NOTE, tierOfRow, tierSections } from "./askTier.ts";
 import { asksApi } from "./api/asks.ts";
+import { replyAsks } from "../../../packages/core/src/asks-reply.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, BATCH_LABEL, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, keptAnswers, KIND_LABEL, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenLink, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
@@ -413,6 +414,15 @@ test("nowAsks: the 「いま」 tab takes the Task's open approvals, checks, sto
   expect(nowAsks(list, "tk").map((a) => a.id)).toEqual(["ap", "c", "s", "w"]);
   // the conversation keeps its own, narrower list
   expect(taskAsks(list, "tk").map((a) => a.id)).toEqual(["c", "s"]);
+});
+
+test("nowAsks: of the reply-waiting lines the daemon makes, the 「いま」 tab takes the one whose question was read from the last reply, not one with only the judge's reason or 返事待ち; the conversation takes none", () => {
+  const task = (id: string, judgedReason: string | null) => ({ id, title: id, workspaceId: null, stage: null, archivedAt: null, machine: null, status: "done", outcome: "needs_action", reviewedAt: null, queuedAt: null, resumeAt: null, judgedReason, waits: [], statusAt: 1, updatedAt: 1, createdAt: 1 }) as unknown as Task;
+  const read = { question: "PR #12 を進めてよいか", choices: ["進める", "待つ"] };
+  const lines = replyAsks({ tasks: [task("read", null), task("judged", "確認を求めて止まっている"), task("bare", null)], asks: [], markKey: () => null, lastReply: () => null, workspaceName: () => null, summaryAsk: (id) => (id === "read" ? read : null) });
+  expect(lines.map((a) => a.question)).toEqual(["PR #12 を進めてよいか", "確認を求めて止まっている", "返事待ち"]);
+  expect(["read", "judged", "bare"].map((id) => nowAsks(lines, id).length)).toEqual([1, 0, 0]);
+  expect(["read", "judged", "bare"].flatMap((id) => taskAsks(lines, id))).toEqual([]);
 });
 
 test("batch lines and hidden asks", () => {

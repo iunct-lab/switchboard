@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { changedOne, evaluateValue, extraRows, frameCount, headerPlan, judge, keyboardSteps, openSteps, parseArgs, removeIfEmpty, screens, staleBuild, WIDTHS, wanted, type Box } from "./screens-audit.ts";
+import { changedOne, commentedCandidates, evaluateValue, extraRows, frameCount, headerPlan, judge, keyboardSteps, openSteps, parseArgs, pickMostChildren, removeIfEmpty, screens, staleBuild, WIDTHS, wanted, type Box } from "./screens-audit.ts";
 
 const box = (over: Partial<Box>): Box => ({ left: 0, right: 100, width: 100, contentWidth: 100, height: 20, textLines: 1, fontSize: 13, text: "", inHeaderTabs: false, hidden: false, inSideScroller: false, ...over });
 
@@ -192,5 +192,34 @@ describe("screens-audit", () => {
     expect(evaluateValue<number>({ result: { result: { value: 1 } } })).toBe(1);
     // an expression that returns undefined still has a result (Chrome sends no value)
     expect(evaluateValue({ result: { result: {} } })).toBeUndefined();
+  });
+
+  test("the child-Tasks row is the one with the most Tasks, not a request whose PBI count is larger", () => {
+    // the page's rows as the list draws them: each `.num` is a string of its own; `PBI 3/19` is a request's PBI count
+    const row = (...nums: string[]) => ({ querySelectorAll: (s: string) => (s === ".num" ? nums.map((textContent) => ({ textContent })) : []) });
+    const request = row("PBI 3/19");
+    const small = row("Task 2/5");
+    const most = row("PBI 1/2", "Task 12/12");
+    const page = (...rows: ReturnType<typeof row>[]) => ({ querySelectorAll: (s: string) => (s === ".backlog-listrow" ? rows : []) });
+    expect(pickMostChildren(page(request, small, most))).toBe(most);
+    // a request's row alone (PBI only) is not picked: the screen throws, as it does with no child Task at all
+    expect(pickMostChildren(page(request))).toBeNull();
+    expect(pickMostChildren(page())).toBeNull();
+  });
+
+  test("a PBI waiting on a decision or with a Task running is not a candidate for the comment picture, and the newest 20 are taken after that", () => {
+    // 25 PBIs with comments, the newest first: the 20 newest are all waiting or running, so the 5 older ones are the candidates
+    const items = Array.from({ length: 25 }, (_, n) => ({
+      type: "pbi",
+      number: 100 + n,
+      workspaceId: "ws_1",
+      commentedAt: `2026-12-${String(31 - n).padStart(2, "0")}T00:00:00Z`,
+      stage: n < 10 ? "needs-decision" : "in-progress",
+      activeTaskId: n >= 10 && n < 20 ? "tsk_running" : null,
+    }));
+    expect(commentedCandidates(items).map((i) => i.number)).toEqual([120, 121, 122, 123, 124]);
+    // a PBI with no comments, and a Request, are not candidates either
+    const more = [{ ...items[20]!, commentedAt: null }, { ...items[21]!, type: "request" }, items[22]!];
+    expect(commentedCandidates(more).map((i) => i.number)).toEqual([122]);
   });
 });

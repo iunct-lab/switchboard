@@ -706,7 +706,7 @@ export function readStoredIssue(db: Db, ws: Pick<BacklogWorkspace, "id">, ref: n
   });
   return {
     workspaceId: ws.id, issue, bodyRevision: bodyRevisionOf(issue.body), comments: comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
-    fields: item ? (item.remote as BacklogProjectItemData).fields : (create?.project?.fields ?? null), projectFields: source.projectFields ?? [], page: null, fetchedAt: rec.fetchedAt, fetchState: rec.fetchState,
+    fields: item ? (item.remote as BacklogProjectItemData).fields : (create?.project?.fields ?? null), projectFields: source.projectFields ?? [], page: null, row: null, fetchedAt: rec.fetchedAt, fetchState: rec.fetchState,
     localId: typeof ref === "string" ? ref : rec.externalId.startsWith("local:") ? rec.externalId.slice("local:".length) : null, pending: pending.length,
     held, limits: SYNC_LIMITS, changeRefs: null, changeTasks: [], diff: null, waitingSubIssues: waitingChildrenOf(records).get(issue.number) ?? [],
     sync: syncOf(db, all.filter((o) => family.has(o.issue)), { lastSuccessfulSync: freshAt(db.getBacklogRepository(source)?.lastSuccessfulSync ?? null, rec), retryAt: db.getBacklogRepository(source)?.retryAt ?? null, fetchState: rec.externalId.startsWith("local:") && !rec.remote ? "fetched" : rec.fetchState, importFailed: opts.importFailed, now: opts.now ?? Date.now() }),
