@@ -28,7 +28,7 @@ export interface FileDeps {
   env: Record<string, string | undefined>;
   exec: Exec;
   /** The app's stored records (`GET /api/backlog/records`), read after `backlog list --fresh` has synced. */
-  records: (env: Record<string, string | undefined>) => Promise<{ issues: Array<{ number: number; title: string; state: string; labels: string[] }> }>;
+  records: (env: Record<string, string | undefined>) => Promise<{ issues: Array<{ number: number; title: string; state: string; labels: string[]; body?: string }> }>;
   /** Where request_issue.sh's output goes (stdout when not given). */
   out?: (text: string) => void;
   /** The repository the requests are in (owner/name); not given: currentRepo(). */
@@ -48,6 +48,28 @@ export const fileDepsFor = (repo: string): FileDeps => {
 const repoOf = (deps: FileDeps): string => deps.repo ?? currentRepo();
 
 /**
+ * The app's requests of this Task: the stored type:request Issues (open and closed) and the creates GitHub has not numbered
+ * (each with its state and body: a create stays in `creates` after it is closed here). When the app does not answer nothing
+ * is read: falling back to GitHub would make two sources for one judgement.
+ */
+async function appRequests(deps: FileDeps): Promise<{ stored: Array<{ number: number; title: string; state: string; labels: string[]; body?: string }>; creates: Array<{ localId: string; title: string; state: string; body: string }> }> {
+  const listed = await deps.exec(["bun", CLI, "backlog", "list", "--fresh", "--json"]);
+  if (listed.code !== 0) throw new Error(`アプリから開いている要望を読めなかった（ops-kit backlog list exit ${listed.code}）。判定できないので起票しない`);
+  const ws = JSON.parse(listed.out) as { creates?: Array<{ localId: string; title: string }> };
+  const stored = await deps.records(deps.env).catch((e: Error) => {
+    throw new Error(`アプリから開いている要望を読めなかった（${e.message}）。判定できないので起票しない`);
+  });
+  const creates: Array<{ localId: string; title: string; state: string; body: string }> = [];
+  for (const c of ws.creates ?? []) {
+    const viewed = await deps.exec(["bun", CLI, "backlog", "view", c.localId, "--json"]);
+    if (viewed.code !== 0) throw new Error(`アプリから ${c.localId} を読めなかった（ops-kit backlog view exit ${viewed.code}）。判定できないので起票しない`);
+    const issue = (JSON.parse(viewed.out) as { issue: { state: string; body?: string } }).issue;
+    creates.push({ localId: c.localId, title: c.title, state: issue.state, body: issue.body ?? "" });
+  }
+  return { stored: stored.issues, creates };
+}
+
+/**
  * The open requests. In the app's Task (BACKLOG_URL) they are what the app stores — an Issue `ops-kit request` made is
  * stored there and reaches GitHub later, or never (a backlog kept in the app) — : the stored open type:request Issues,
  * and the open creates GitHub has not numbered yet (they carry no labels: any type, compared by title). When the app does
@@ -55,20 +77,11 @@ const repoOf = (deps: FileDeps): string => deps.repo ?? currentRepo();
  */
 export async function openRequests(deps: FileDeps = FILE_DEPS): Promise<OpenRequest[]> {
   if (deps.env.BACKLOG_URL) {
-    const listed = await deps.exec(["bun", CLI, "backlog", "list", "--fresh", "--json"]);
-    if (listed.code !== 0) throw new Error(`アプリから開いている要望を読めなかった（ops-kit backlog list exit ${listed.code}）。判定できないので起票しない`);
-    const ws = JSON.parse(listed.out) as { creates?: Array<{ localId: string; title: string }> };
-    const stored = await deps.records(deps.env).catch((e: Error) => {
-      throw new Error(`アプリから開いている要望を読めなかった（${e.message}）。判定できないので起票しない`);
-    });
-    // a create stays in `creates` after it is closed here (the close waits for its number): read its state as shown
-    const creates: OpenRequest[] = [];
-    for (const c of ws.creates ?? []) {
-      const viewed = await deps.exec(["bun", CLI, "backlog", "view", c.localId, "--json"]);
-      if (viewed.code !== 0) throw new Error(`アプリから ${c.localId} を読めなかった（ops-kit backlog view exit ${viewed.code}）。判定できないので起票しない`);
-      if ((JSON.parse(viewed.out) as { issue: { state: string } }).issue.state === "OPEN") creates.push({ ref: c.localId, title: c.title });
-    }
-    return [...stored.issues.filter((i) => i.state === "OPEN" && i.labels.includes("type:request")).map((i) => ({ ref: `#${i.number}`, title: i.title })), ...creates];
+    const { stored, creates } = await appRequests(deps);
+    return [
+      ...stored.filter((i) => i.state === "OPEN" && i.labels.includes("type:request")).map((i) => ({ ref: `#${i.number}`, title: i.title })),
+      ...creates.filter((c) => c.state === "OPEN").map((c) => ({ ref: c.localId, title: c.title })),
+    ];
   }
   // REST, not GraphQL: the GraphQL budget is shared with the Project tools (--paginate prints one array per page).
   const listed = await deps.exec(["gh", "api", "-X", "GET", `repos/${repoOf(deps)}/issues`, "-f", "state=open", "-f", "labels=type:request", "-f", "per_page=100", "--paginate", "--jq", ".[] | {number, title}"]);
@@ -77,6 +90,27 @@ export async function openRequests(deps: FileDeps = FILE_DEPS): Promise<OpenRequ
     const i = JSON.parse(l) as { number: number; title: string };
     return { ref: `#${i.number}`, title: i.title };
   });
+}
+
+/** A closed request: its ref (`#N`, or the localId of a create GitHub has not numbered) and its body. */
+export type ClosedRequest = { ref: string; body: string };
+
+/**
+ * The closed requests whose title starts with `titlePrefix`, whatever closed them (completed or declined): what a check reads
+ * to tell that a finding it already had an answer to. In the app's Task the same reads as openRequests; outside, GitHub's REST.
+ * A read that fails throws, as openRequests does: a check that cannot read them files nothing.
+ */
+export async function closedRequests(titlePrefix: string, deps: FileDeps = FILE_DEPS): Promise<ClosedRequest[]> {
+  if (deps.env.BACKLOG_URL) {
+    const { stored, creates } = await appRequests(deps);
+    return [
+      ...stored.filter((i) => i.state === "CLOSED" && i.labels.includes("type:request") && i.title.startsWith(titlePrefix)).map((i) => ({ ref: `#${i.number}`, body: i.body ?? "" })),
+      ...creates.filter((c) => c.state === "CLOSED" && c.title.startsWith(titlePrefix)).map((c) => ({ ref: c.localId, body: c.body })),
+    ];
+  }
+  const listed = await deps.exec(["gh", "api", "-X", "GET", `repos/${repoOf(deps)}/issues`, "-f", "state=closed", "-f", "labels=type:request", "-f", "per_page=100", "--paginate", "--jq", ".[] | select(.pull_request | not) | {number, title, body}"]);
+  if (listed.code !== 0) throw new Error(`閉じた要望を読めなかった（gh api exit ${listed.code}）`);
+  return listed.out.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { number: number; title: string; body: string | null }).filter((i) => i.title.startsWith(titlePrefix)).map((i) => ({ ref: `#${i.number}`, body: i.body ?? "" }));
 }
 
 /**

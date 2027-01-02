@@ -372,21 +372,14 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "work
           const seen = !from && source.via === "screen" ? (seenHeads ?? []) : undefined;
           const changed = seen ? checkSeenHeads(seen, heads) : null;
           if (changed) return sc.json(changed, 409);
-          // the person's reply from the screen is the signal a login may show its code on (a reply that names a sending Task is not one: it only hands on the signal its sender holds, below)
+          // the person's reply from the screen is the signal a login may show its code on; a reply that names a sending Task is never one
           if (source.via === "screen") sc.deviceAuths.arm(String(req.params.id));
           const relayed = from && task ? await sc.relayedGrants(from, task, parsed.data.text) : null;
           if (relayed && "refused" in relayed) return sc.bad(relayed.refused, 409);
           const text = from ? `（Task ${from} からの返信）${relayed ? `（マージの許可は、利用者が Task ${from} の会話で出した記録とアプリが照合しました）` : ""}\n\n${parsed.data.text}` : parsed.data.text;
           const noted = relayed ? relayed.record : sc.grantRecorder(String(req.params.id), parsed.data.text, { ...source, heads, ...(seen ? { shown: shownGrantHeads(seen) } : {}) });
-          // the sender's signal goes on with its words, for the time it has left
-          const record = from
-            ? () => {
-                noted();
-                sc.deviceAuths.armFrom(from, String(req.params.id));
-              }
-            : noted;
-          // another Task's reply is no person's answer: it marks none of this Task's stops answered, and the runner is told it is not the person's
-          return sc.json(await sc.tasks.send(String(req.params.id), text, { attachmentIds, ...(from ? { answers: () => false, sender: "task" as const } : {}), sent: record }));
+          // another Task's reply is no person's answer: it marks none of this Task's stops answered, the runner is told it is not the person's, and it gives no signal (a sender's signal is not handed on)
+          return sc.json(await sc.tasks.send(String(req.params.id), text, { attachmentIds, ...(from ? { answers: () => false, sender: "task" as const } : {}), sent: noted }));
         } catch (e) {
           return sc.bad(String((e as Error).message ?? e), 409);
         }

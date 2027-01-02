@@ -45,12 +45,6 @@ export class DeviceAuths {
     this.armedUntil.set(taskId, now + ARMED_SEC * 1000);
   }
 
-  /** A send of the Task `from` hands its signal on to `to` for the time it has left: never longer, and a longer one of `to` stays. */
-  armFrom(from: string, to: string, now = Date.now()): void {
-    const until = this.armedUntil.get(from) ?? 0;
-    if (until > now) this.armedUntil.set(to, Math.max(until, this.armedUntil.get(to) ?? 0));
-  }
-
   armed(taskId: string, now = Date.now()): boolean {
     return (this.armedUntil.get(taskId) ?? 0) > now;
   }

@@ -220,8 +220,8 @@ describe("permission: a screen allow of the Task's permission request arms it; o
   });
 });
 
-describe("from: a reply another Task sends carries the sender's signal", () => {
-  test("the receiver can show a code only after a reply of a sender that holds the person's signal", async () => {
+describe("from: a reply another Task sends is never a signal", () => {
+  test("the receiver gets no signal from a reply of a sender, even one that holds the person's signal", async () => {
     await boot();
     const desk = await bareTask("desk");
     const t = await bareTask("login");
@@ -231,23 +231,12 @@ describe("from: a reply another Task sends carries the sender's signal", () => {
       return (await fetch(`${base}/api/tasks/${t.id}/send`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "ログインしてください", from: desk.id }) })).status;
     };
     await done(desk.id);
+    // the sender holds no signal: refused, as before
     expect(await relay()).toBe(200);
     expect((await put(t.id)).status).toBe(409);
+    // the sender now holds the person's signal (the screen's reply): the relayed reply still gives the receiver none
     expect((await screenPost(`/api/tasks/${desk.id}/send`, { text: "お願いします" })).status).toBe(200);
     expect(await relay()).toBe(200);
-    expect((await put(t.id)).status).toBe(200);
-  });
-
-  test("armFrom copies the time left: it is not extended, a longer signal of the receiver is not cut short, and no signal gives none", () => {
-    const auths = new DeviceAuths(() => undefined);
-    auths.arm("desk", 0);
-    auths.armFrom("desk", "t", 200_000);
-    expect([auths.armed("t", 299_999), auths.armed("t", 300_000)]).toEqual([true, false]);
-    auths.arm("longer", 100_000);
-    auths.armFrom("desk", "longer", 200_000);
-    expect(auths.armed("longer", 399_999)).toBe(true);
-    auths.armFrom("desk", "late", 300_000);
-    auths.armFrom("nobody", "none", 0);
-    expect([auths.armed("late", 300_000), auths.armed("none", 0)]).toEqual([false, false]);
+    expect((await put(t.id)).status).toBe(409);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { closeRequest, commentRequest, type FileDeps, fileRequest, openRequests, requestText } from "./file-request";
+import { closedRequests, closeRequest, commentRequest, type FileDeps, fileRequest, openRequests, requestText } from "./file-request";
 
 const TITLE = "定期の検査: モデル一覧のズレ";
 const LIST = { creates: [{ localId: "op_7f3a", title: "アプリだけの要望" }, { localId: "op_9c1d", title: "閉じた作成" }] };
@@ -126,4 +126,62 @@ test("requestText: the body and comments in the app's Task; gh issue view outsid
   const g = fake({ env: { GH_REPO: "acme/app" } });
   await requestText("#12", { ...g.deps, exec: async (cmd) => (g.calls.push(cmd), { out: "本文\nx", code: 0 }) });
   expect(g.calls[0]!.slice(0, 4)).toEqual(["gh", "issue", "view", "12"]);
+});
+
+describe("closedRequests", () => {
+  const P = "マージ規則の見直し: ";
+  /** The app's reads: the stored records (a closed and an open request of the title, a closed PBI and another title), and the creates (a closed one of the title, an open one). */
+  const appDeps = (opts: { list?: { out: string; code: number }; records?: FileDeps["records"] } = {}) => {
+    const calls: string[][] = [];
+    const deps: FileDeps = {
+      env: { BACKLOG_URL: "http://127.0.0.1:1/api/backlog" },
+      exec: async (cmd) => {
+        calls.push(cmd);
+        if (cmd.includes("view")) return { out: JSON.stringify({ issue: { state: cmd[4] === "op_a1" ? "CLOSED" : "OPEN", body: `本文 ${cmd[4]}` } }), code: 0 };
+        if (cmd.includes("backlog")) return opts.list ?? { out: JSON.stringify({ creates: [{ localId: "op_a1", title: `${P}size を聞くへ` }, { localId: "op_b2", title: `${P}size を聞くへ` }] }), code: 0 };
+        throw new Error(`unexpected ${cmd.join(" ")}`);
+      },
+      records: opts.records ?? (async () => ({
+        issues: [
+          { number: 2001, title: `${P}size を聞くへ`, state: "CLOSED", labels: ["type:request"], body: "B1" },
+          { number: 2002, title: `${P}size を聞くへ`, state: "OPEN", labels: ["type:request"], body: "B2" },
+          { number: 2003, title: `${P}rescue を聞くへ`, state: "CLOSED", labels: ["type:pbi"], body: "B3" },
+          { number: 2004, title: "別の題", state: "CLOSED", labels: ["type:request"], body: "B4" },
+        ],
+      })),
+    };
+    return { deps, calls };
+  };
+
+  test("アプリの Task: the closed requests of the title, stored and created, whatever closed them; the open ones, other titles and PBIs are not", async () => {
+    const a = appDeps();
+    expect(await closedRequests(P, a.deps)).toEqual([
+      { ref: "#2001", body: "B1" },
+      { ref: "op_a1", body: "本文 op_a1" },
+    ]);
+    expect(a.calls.some((c) => c[0] === "gh")).toBe(false);
+  });
+
+  test("Task の外: GitHub's REST for the closed requests of the title; a null body reads as empty", async () => {
+    const calls: string[][] = [];
+    const deps: FileDeps = {
+      env: {},
+      repo: "acme/app",
+      exec: async (cmd) => {
+        calls.push(cmd);
+        return { out: [JSON.stringify({ number: 2010, title: `${P}size を聞くへ`, body: "G" }), JSON.stringify({ number: 2011, title: "別の題", body: "x" }), JSON.stringify({ number: 2012, title: `${P}rescue を聞くへ`, body: null })].join("\n") + "\n", code: 0 };
+      },
+      records: async () => ({ issues: [] }),
+    };
+    expect(await closedRequests(P, deps)).toEqual([{ ref: "#2010", body: "G" }, { ref: "#2012", body: "" }]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual(expect.arrayContaining(["gh", "api", "repos/acme/app/issues", "state=closed", "labels=type:request"]));
+  });
+
+  test("読めなければ投げる: the app's list, the records or a view unread, and GitHub's REST failing", async () => {
+    await expect(closedRequests(P, appDeps({ list: { out: "", code: 2 } }).deps)).rejects.toThrow("アプリから開いている要望を読めなかった（ops-kit backlog list exit 2）");
+    await expect(closedRequests(P, appDeps({ records: async () => { throw new Error("down"); } }).deps)).rejects.toThrow("判定できないので起票しない");
+    const rest: FileDeps = { env: {}, repo: "acme/app", exec: async () => ({ out: "", code: 1 }), records: async () => ({ issues: [] }) };
+    await expect(closedRequests(P, rest)).rejects.toThrow("閉じた要望を読めなかった（gh api exit 1）");
+  });
 });

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterTime, appBoard, claim, ghBoard, ghMaterial, holder, judge, lastClaim, overlap, prereqVerdict, readOthers, release, releaseArgs, releaseBody, STALE_HOURS, storedMaterial, turnsAhead, waitConditions, waitsOnlyForCheck, type Work } from "./parallel-guard";
+import { afterTime, appBoard, claim, claimMessage, ghBoard, ghMaterial, holder, judge, lastClaim, overlap, prereqVerdict, readOthers, release, releaseArgs, releaseBody, STALE_HOURS, storedMaterial, turnsAhead, waitConditions, waitsOnlyForCheck, type Board, type Work } from "./parallel-guard";
 import { linkedIssues } from "./task-paths";
 import { pathsIn } from "../ops-kit/src/task-paths";
 import { sharedFilesOf } from "../ops-kit/src/config";
@@ -183,6 +183,25 @@ describe("parallel-guard claim", () => {
     const g = github({ bodies: {}, beforePost: (i) => { if (!raced) { raced = true; g.add(i, "<!-- pbi-complete:claim rival -->"); } } });
     expect(await claim(ghBoard(REPO, g.run), 7, false)).toEqual({ held: false, holder: { id: 100, token: "rival" } });
     expect(g.comments[7]!.map((c) => c.id)).toEqual([100]);
+  });
+
+  test("a release that lands right after the claim is written leaves no holder, and the line does not say undefined", async () => {
+    const g = github({ bodies: {} });
+    const board = ghBoard(REPO, g.run);
+    const releasedAfterPost: Board = {
+      ...board,
+      post: async (n, body) => {
+        const id = await board.post(n, body);
+        g.add(n, "<!-- pbi-complete:release -->");
+        return id;
+      },
+    };
+    const r = await claim(releasedAfterPost, 7, false);
+    expect(r).toEqual({ held: false, holder: null });
+    const line = claimMessage(r, 7);
+    expect(line).not.toContain("undefined");
+    expect(line).toContain("claim をやり直す");
+    expect(g.comments[7]!.some((c) => c.body.includes("pbi-complete:claim"))).toBe(false); // the claim comment is withdrawn
   });
 
   test("a takeover holds a PBI another session still claims", async () => {
