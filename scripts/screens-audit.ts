@@ -70,8 +70,28 @@ const SELECT_ONE = afterRows("[data-select]", "document.querySelector('[data-sel
 /** The first row ticked, then the PR-after-daemon button, which opens its confirmation; 「始める」 is not pressed. */
 const OPEN_DRIVE_CONFIRM = afterRows("[data-select]", `for (const b of [...document.querySelectorAll('[data-select]')]) { b.click(); await new Promise((r) => setTimeout(r, 300)); if (document.querySelector('[data-select-drive]:not([disabled])')) break; b.click(); } document.querySelector('[data-select-drive]:not([disabled])')?.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('dialog[data-drive-confirm][open]')) throw new Error('the drive confirmation did not open (no PBI with exactly one Task in this data)');`);
 
+/**
+ * The Backlog row with the most child Tasks, or null. A row's `.num` is `Task d/t` for its child Tasks and `PBI d/t` for
+ * a request's child PBIs (the row of a request with 19 PBIs reads `PBI 3/19`, which is not a Task count), so only a `.num`
+ * that starts with `Task ` is counted. Runs in the page as its source (`toString`), and in a test on a fake page.
+ */
+export function pickMostChildren<R extends { querySelectorAll(selector: string): ArrayLike<{ textContent: string | null }> }>(page: { querySelectorAll(selector: string): ArrayLike<R> }): R | null {
+  let best: R | null = null;
+  let most = 0;
+  for (const row of Array.from(page.querySelectorAll(".backlog-listrow"))) {
+    for (const num of Array.from(row.querySelectorAll(".num"))) {
+      const count = /^Task \d+\/(\d+)/.exec((num.textContent ?? "").trim());
+      if (count && Number(count[1]) > most) {
+        most = Number(count[1]);
+        best = row;
+      }
+    }
+  }
+  return best;
+}
+
 /** The Backlog row with the most child Tasks (the `Task d/t` count), opened: its child Tasks show under it. A list with none throws. */
-const OPEN_MOST_CHILDREN = afterRows(".backlog-listrow", `let best = null; let most = 0; for (const r of document.querySelectorAll('.backlog-listrow')) { const n = Number(/\\/(\\d+)/.exec(r.querySelector('.num')?.textContent ?? '')?.[1] ?? 0); if (n > most) { most = n; best = r; } } if (!best) throw new Error('no PBI with child Tasks in this data'); best.querySelector('[data-open-row]').click(); for (let i = 0; i < 100 && !document.querySelector('.child-task'); i++) await new Promise((r) => setTimeout(r, 100)); if (!document.querySelector('.child-task')) throw new Error('the child Tasks did not show');`);
+const OPEN_MOST_CHILDREN = afterRows(".backlog-listrow", `const best = (${pickMostChildren.toString()})(document); if (!best) throw new Error('no PBI with child Tasks in this data'); best.querySelector('[data-open-row]').click(); for (let i = 0; i < 100 && !document.querySelector('.child-task'); i++) await new Promise((r) => setTimeout(r, 100)); if (!document.querySelector('.child-task')) throw new Error('the child Tasks did not show');`);
 
 /** The closed list with its rows drawn: an empty one is not the screen it says. */
 const CLOSED_ROWS = afterRows(".closed-row", "if (!document.querySelector('.closed-row')) throw new Error('no closed row on the screen (none in this data, or not read)');");
@@ -131,10 +151,21 @@ export async function clearPins(base: string): Promise<void> {
   for (const r of rows) await fetch(`${base}/api/artifacts/${encodeURIComponent(r.id)}/pin`, { method: "DELETE" });
 }
 
+/**
+ * The newest 20 PBIs with comments that the page can show with its buttons: a PBI waiting on a decision (`needs-decision`)
+ * or with a Task running (`activeTaskId`) has no stage button to picture, so it is left out before the 20 are taken.
+ */
+export function commentedCandidates<T extends { type: string; commentedAt: string | null; stage: string; activeTaskId: string | null }>(items: T[]): T[] {
+  return items
+    .filter((i) => i.type === "pbi" && i.commentedAt && i.stage !== "needs-decision" && !i.activeTaskId)
+    .sort((a, b) => b.commentedAt!.localeCompare(a.commentedAt!))
+    .slice(0, 20);
+}
+
 /** The PBI with the most comments among the newest 20 that have any (the page's body and comments need something to show); null when none has. */
 export async function commentedPbi(base: string): Promise<{ workspaceId: string; number: number } | null> {
-  const list = (await (await fetch(`${base}/api/backlog`)).json()) as { items: Array<{ workspaceId: string; number: number; type: string; commentedAt: string | null }> };
-  const candidates = list.items.filter((i) => i.type === "pbi" && i.commentedAt).sort((a, b) => b.commentedAt!.localeCompare(a.commentedAt!)).slice(0, 20);
+  const list = (await (await fetch(`${base}/api/backlog`)).json()) as { items: Array<{ workspaceId: string; number: number; type: string; commentedAt: string | null; stage: string; activeTaskId: string | null }> };
+  const candidates = commentedCandidates(list.items);
   let best: { workspaceId: string; number: number; comments: number } | null = null;
   for (const i of candidates) {
     const r = await fetch(`${base}/api/backlog/${i.number}?workspaceId=${encodeURIComponent(i.workspaceId)}`);

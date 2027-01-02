@@ -108,7 +108,7 @@ function withRunTimes<T extends { id: string }>(sqlite: Parameters<typeof turnTi
 }
 
 /** The routes under /api/backlog. */
-export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLook" | "driveTaskOf" | "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage" | "requestStage" | "scheduler">): Routes {
+export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLook" | "driveTaskOf" | "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "issueRow" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage" | "requestStage" | "scheduler">): Routes {
   return {
     /**
      * Open requests and PBIs of every registered workspace's repository and the stage each is at, as the
@@ -329,6 +329,9 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
         // ?page=1: what a PBI's page reads besides the Issue (its row, its stage Tasks, its child Issues), all from what is stored
         const asPage = new URL(req.url).searchParams.get("page") === "1";
         if (asPage && asChange) return sc.bad("page=1 と change=1 は一緒に使えません", 400);
+        // ?row=1: the PBI's list row and what its page reads of it (the same values as GET /api/backlog), not with change=1
+        const asRow = new URL(req.url).searchParams.get("row") === "1";
+        if (asRow && asChange) return sc.bad("row=1 と change=1 は一緒に使えません", 400);
         // ?diff=1: a local change's diff, with change=1 only
         const asDiff = new URL(req.url).searchParams.get("diff") === "1";
         if (asDiff && !asChange) return sc.bad("diff=1 は change=1 と一緒に使います", 400);
@@ -350,7 +353,8 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
         const reader = asChange ? storedIssueReader(sc.db) : null;
         const changeTasks = change && reader ? shownChangeTasks(detail.issue, changesApart(source), (t) => reader.issue(ws.id, t)).map((t) => { const i = reader.issue(ws.id, t)!; return { number: t, title: i.title, parent: i.parent }; }) : [];
         const diff = change && asDiff ? await changeDiff(ws.path, change, detail.comments) : null;
-        return sc.json({ ...detail, projectFields, page, changeTasks, diff, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null, localChanges: ws.localChanges });
+        const row = asRow ? await sc.issueRow(ws, n) : null;
+        return sc.json({ ...detail, projectFields, page, row, changeTasks, diff, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null, localChanges: ws.localChanges });
       },
       /**
        * Edits it: stored here at once (202, the operations) and sent to GitHub later. Or, with `resolve` alone,

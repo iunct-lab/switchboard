@@ -10,7 +10,7 @@ import type { FallbackFrom } from "../ratelimit.ts";
 import type { ChosenUsage, LlmRouting } from "./routing.ts";
 import type { SuggestionUsageHandler } from "../suggest-llm.ts";
 import type { ServerWebSocket } from "bun";
-import type { ChoiceId, DriveInput, DriveStarted, Job, AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerInput, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
+import type { ChoiceId, DriveInput, DriveStarted, Job, AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerInput, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, BacklogIssueRow, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
 import type { CoreConfig, UplinkConfig } from "../config.ts";
 import type { Db, ApiRequestRow } from "../db.ts";
 import type { GhRunner } from "../backlog-gh.ts";
@@ -298,6 +298,8 @@ export interface ServerContext {
   readonly promotionFirst: (meta: Workspace, { report, by }: { report: boolean; by: "check" | "backlog-next" | "idle"; }) => Promise<string | null>;
   releaseKnown: { current: string; of: Map<string, boolean> } | null;
   readonly storedBacklogReleased: (ws: Workspace) => Promise<StoredBacklog>;
+  /** One PBI's list row and what its page reads of it (`GET /api/backlog/:number?row=1`). */
+  readonly issueRow: (ws: Workspace, number: number) => Promise<BacklogIssueRow>;
   /** Whether the running version contains a commit (null = cannot tell): what a promotion wait is judged by. */
   readonly releasedOf: (sha: string) => Promise<boolean | null>;
   /** Resume the stops whose wait is over without an import or a job saying so (a date that passed, a promotion the running version contains). */

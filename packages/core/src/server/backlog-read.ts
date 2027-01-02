@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import type { Backlog, BacklogItem, Task, Workspace } from "@switchboard/protocol";
+import type { Backlog, BacklogIssueRow, BacklogItem, Task, Workspace } from "@switchboard/protocol";
 import { askBlock } from "../asks.ts";
 import { type StoredBacklog, BacklogSync } from "../backlog-sync.ts";
 import { type FlowWorkspace, FlowCache, flowScope, flowView } from "../flow.ts";
@@ -111,6 +111,67 @@ export const withActive = (sc: Pick<ServerContext, "db" | "activeStageTask" | "m
 const readWorkspaces = (sc: Pick<ServerContext, "db" | "settings">): Workspace[] => {
   let developSelf: boolean | undefined;
   return sc.db.listWorkspaces().filter((ws) => readsWorkspace(() => (developSelf ??= sc.settings().developSelf), ws));
+};
+
+/**
+ * The rows a row's page reads besides its own (`relatedItems`): the PBIs its waits name and the PBIs those PBIs wait for, in turn (a
+ * number once seen is not followed again, so a cycle stops); the PBIs its overlap names (`hits`, `uncounted`), one step only. Each
+ * is the list's row, and a PBI the list does not hold is left out (the page reads it as 不明).
+ */
+const relatedItems = (item: BacklogItem, items: BacklogItem[]): BacklogItem[] => {
+  const byNumber = new Map(items.filter((i) => i.workspaceId === item.workspaceId).map((i) => [i.number, i]));
+  const seen = new Set([item.number]);
+  const out: BacklogItem[] = [];
+  const pending: BacklogItem[] = [item];
+  while (pending.length) {
+    const cur = pending.pop()!;
+    for (const w of cur.waits) {
+      if (!w.pbi || seen.has(w.pbi.number)) continue;
+      seen.add(w.pbi.number);
+      const next = byNumber.get(w.pbi.number);
+      if (next) {
+        out.push(next);
+        pending.push(next);
+      }
+    }
+  }
+  for (const side of [...(item.overlap?.hits ?? []), ...(item.overlap?.uncounted ?? [])]) {
+    if (side.pbi === null || seen.has(side.pbi)) continue;
+    seen.add(side.pbi);
+    const next = byNumber.get(side.pbi);
+    if (next) out.push(next);
+  }
+  return out;
+};
+
+/**
+ * The place of a queued PBI among the waiting entries of the queue (1 from the top): the entries whose stage Task runs are left out,
+ * as the queue's view counts them, and the whole queue is counted (every workspace), as the queue shows its numbers. An entry of a workspace
+ * the list does not read counts even when its Task runs: the view has no row there to tell it by. null = not waiting in it.
+ */
+const queuePlaceOf = (sc: Pick<ServerContext, "db" | "backlogReads" | "prunedQueue" | "activeStageTask">, workspaceId: string, number: number): number | null => {
+  const listed = new Set(sc.db.listWorkspaces().filter((ws) => sc.backlogReads(ws) && existsSync(ws.path)).map((ws) => ws.id));
+  let place = 0;
+  for (const e of sc.prunedQueue().items) {
+    if (e.number !== null && listed.has(e.workspaceId) && sc.activeStageTask(e.workspaceId, e.number)) continue;
+    place += 1;
+    if (e.workspaceId === workspaceId && e.number === number) return place;
+  }
+  return null;
+};
+
+/**
+ * One PBI's row for its page (`?row=1`): the list's row (`withActive` over the same `storedBacklogReleased` items the list reads), the rows
+ * `relatedItems` names, and its queue place. One workspace's stored records are read once; a workspace not read or whose folder is gone has no row.
+ */
+export const issueRow = async (sc: Pick<ServerContext, "db" | "backlogReads" | "storedBacklogReleased" | "withActive" | "prunedQueue" | "activeStageTask">, ws: Workspace, number: number): Promise<BacklogIssueRow> => {
+  const queuePlace = queuePlaceOf(sc, ws.id, number);
+  if (!sc.backlogReads(ws) || !existsSync(ws.path)) return { item: null, related: [], queuePlace };
+  const items = (await sc.storedBacklogReleased(ws)).items;
+  const one = items.find((i) => i.number === number);
+  if (!one) return { item: null, related: [], queuePlace };
+  const shown = sc.withActive({ fetchedAt: 0, items: [one, ...relatedItems(one, items)], errors: [], changes: [], syncs: [] }).items;
+  return { item: shown[0]!, related: shown.slice(1), queuePlace };
 };
 
 /** The one backlog of what was read of each workspace (`stored` null = its folder is gone). */

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BacklogSyncInfo } from "./backlog.ts";
+import { BacklogItem, BacklogSyncInfo } from "./backlog.ts";
 import { BacklogAction, TaskStatus } from "./shared.ts";
 import { FlowJudgement } from "./flow.ts";
 
@@ -182,7 +182,7 @@ export type BacklogWaitingSubIssue = z.infer<typeof BacklogWaitingSubIssue>;
  * What a PBI's page reads besides the Issue (`GET /api/backlog/:number?page=1`), all from what is stored: the stage Tasks that ran
  * on it (newest first, archived ones too), its child Issues as stored (one not stored is left out; a numbered child Task its parent's
  * sub-issue list does not hold yet is in, as the row counts it) and the PRs that close it. Its row as the list shows
- * it is not here: the page reads that from the list.
+ * it is in `BacklogIssueDetail.row` (`row=1`), not here.
  */
 /**
  * A local change's diff (`GET /api/backlog/:number?change=1&diff=1`): the files its branch changes against the base, with
@@ -211,6 +211,16 @@ export const BacklogIssuePage = z.object({
   judgement: FlowJudgement.nullable(),
 });
 export type BacklogIssuePage = z.infer<typeof BacklogIssuePage>;
+
+/**
+ * What a PBI's page reads of its list row (`GET /api/backlog/:number?row=1`), all from what is stored, the same values the list
+ * answers: `item` = its row as `GET /api/backlog` has it, null when the list does not hold it (closed, a child Task, or a workspace not read);
+ * `related` = the rows its waits and overlap name, as the page needs them (the PBIs its waits name and their waits, the PBIs its
+ * overlap names; none of them is `item`); `queuePlace` = its place among the waiting queue entries (1 from the top, a running one
+ * left out), null when it is not waiting in the queue.
+ */
+export const BacklogIssueRow = z.object({ item: BacklogItem.nullable(), related: z.array(BacklogItem), queuePlace: z.number().int().nullable() });
+export type BacklogIssueRow = z.infer<typeof BacklogIssueRow>;
 
 /**
  * One stored Issue (`GET /api/backlog/:number`): its body and fields, every stored comment (oldest first) and its
@@ -256,5 +266,7 @@ export const BacklogIssueDetail = z.object({
   diff: ChangeDiff.nullable().default(null),
   /** What a PBI's page reads; only with `?page=1`, null otherwise. */
   page: BacklogIssuePage.nullable().default(null),
+  /** The PBI's list row and what its page reads of it; only with `?row=1`, null otherwise. */
+  row: BacklogIssueRow.nullable().default(null),
 });
 export type BacklogIssueDetail = z.infer<typeof BacklogIssueDetail>;

@@ -473,8 +473,14 @@ export function fixWaitLine(a: Pick<Ask, "state" | "resume">): string | null {
 export const readsTaskAsks = (task: Pick<Task, "outcome" | "status">, stops: Pick<StopSummary, "next">[], always: boolean): boolean =>
   always || (task.outcome === "needs_action" && (task.status === "waiting" || !isWorkingStatus(task.status)) && task.status !== "idle") || stops.some((s) => s.next === "decide");
 
-/** The questions the 「いま」 tab of a Task answers: its open approvals, checks, stops and waits past their limit that a person answers (`taskAsks` and the approvals the conversation draws as its own cards). */
-export const nowAsks = (list: Ask[], taskId: string) => list.filter((a) => a.task?.id === taskId && (a.kind === "approval" || a.kind === "check" || a.kind === "stop" || a.kind === "wait") && a.state === "open" && a.needs === "person" && !isReplyAsk(a));
+/** The source label of a question read from the Task's last reply (core's `REPLY_SOURCE_LABEL`). */
+// ui-strings: value "最後の返答から" — compared with the source label the daemon gives
+const LAST_REPLY_SOURCE = "最後の返答から";
+
+/**
+ * The questions the 「いま」 tab of a Task answers: its open approvals, checks, stops and waits past their limit that a person answers (`taskAsks` and the approvals the conversation draws as its own cards). A reply-waiting line (`isReplyAsk`) is one of them when its question was read from the Task's last reply; any other holds the judge's reason or only 返事待ち in `question`, which is nothing to answer, and the Task's box takes the reply.
+ */
+export const nowAsks = (list: Ask[], taskId: string) => list.filter((a) => a.task?.id === taskId && (a.kind === "approval" || a.kind === "check" || a.kind === "stop" || a.kind === "wait") && a.state === "open" && a.needs === "person" && (!isReplyAsk(a) || a.source.label === LAST_REPLY_SOURCE));
 
 /** The line made for a Task that needs the person and has no question of its own (`reply:<taskId>@<statusAt>`): the Task's screen has the box for it. */
 export const isReplyAsk = (a: Pick<Ask, "id">): boolean => a.id.startsWith("reply:");
@@ -664,7 +670,8 @@ export function hiddenByBatches(asks: Ask[], batches: AskBatch[]): Ask[] {
 }
 
 /** The sources whose line is read under the question: a question taken out of a last reply, and the merge gate's record. */
-const FROM_SOURCES = ["最後の返答から", "マージ判定の記録"];
+// ui-strings: value "マージ判定の記録" — compared with the source label the daemon gives
+const FROM_SOURCES = [LAST_REPLY_SOURCE, "マージ判定の記録"];
 
 /**
  * A question card's parts in the order a phone reads them: what it is about (the PBI, else the Task, else
