@@ -13,7 +13,7 @@ import { AttachButton, AttachmentBar, AttachmentGallery, useAttachments, useDrop
 import { IssueLink } from "./BacklogOwner.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { ConductorAsks, type AskCards } from "./ConductorAsks.tsx";
-import { ConductorPatrol } from "./ConductorPatrol.tsx";
+import { ConductorPatrol, Proposal } from "./ConductorPatrol.tsx";
 import { ConductorReports } from "./ConductorReports.tsx";
 import { ConductorReturn } from "./ConductorReturn.tsx";
 import { ConductorWatch } from "./ConductorWatch.tsx";
@@ -468,7 +468,7 @@ function Row(props: { unreadRef: Ref<HTMLDivElement>; row: ConductorRow; partial
     case "result":
       return (
         <>
-          <Result row={r} onError={props.onError} asks={props.asks} workspaces={props.workspaces} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} />
+          <Result row={r} onError={props.onError} asks={props.asks} workspaces={props.workspaces} tasks={props.tasks} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} />
           {r.shows && props.cards && <ConductorAsks shows={r.shows} {...props.cards} />}
         </>
       );
@@ -477,7 +477,7 @@ function Row(props: { unreadRef: Ref<HTMLDivElement>; row: ConductorRow; partial
     case "return":
       return <ConductorReturn row={r} workspaces={props.workspaces} onError={props.onError} onOpenTask={props.onOpenTask} onFollowUp={props.onFollowUp} />;
     case "patrol":
-      return <ConductorPatrol row={r} workspaces={props.workspaces} tasks={props.tasks} onError={props.onError} onOpenTask={props.onOpenTask} />;
+      return <ConductorPatrol row={r} workspaces={props.workspaces} tasks={props.tasks} cards={props.cards} onError={props.onError} onOpenTask={props.onOpenTask} />;
     case "cut":
       return (
         <div className="conductor-cut" title={jstDateTime(r.at)}>
@@ -497,34 +497,44 @@ function Row(props: { unreadRef: Ref<HTMLDivElement>; row: ConductorRow; partial
   }
 }
 
-function Result(props: { row: ResultRow; onError: (msg: string) => void; asks: Ask[] | null; workspaces: Workspace[]; onOpenTask: (id: string) => void; onOpenAsks: () => void }) {
+/** A result the app carried out or refused; a refused one with a next proposal draws that proposal's card under it. */
+export function Result(props: { row: ResultRow; onError: (msg: string) => void; asks: Ask[] | null; workspaces: Workspace[]; tasks: TaskSummary[]; onOpenTask: (id: string) => void; onOpenAsks: () => void }) {
   const r = props.row;
   const links = resultLinks(r, props.asks);
   return (
-    <div className={`card conduct-result ${r.ok ? "ok" : "ng"}`}>
-      <div>
-        <span className={`dot ${r.ok ? "ok" : "wait"}`} /> {r.text}
+    <>
+      <div className={`card conduct-result ${r.ok ? "ok" : "ng"}`}>
+        <div>
+          <span className={`dot ${r.ok ? "ok" : "wait"}`} /> {r.text}
+        </div>
+        {(r.next || r.todo) && (
+          <dl className="conduct-says">
+            <dt>{t(home.conductorNextLabel)}</dt>
+            <dd>{r.todo ?? t(r.next?.done ? home.conductorNextRan : home.conductorNextBelow)}</dd>
+          </dl>
+        )}
+        <div className="needs-foot">
+          <WorkspaceTag ws={workspaceTag(props.workspaces, r.workspaceId ?? null)} />
+          {links.taskId && (
+            <button className="ghost link" onClick={() => props.onOpenTask(links.taskId!)}>
+              {t(home.conductorOpenTask)}
+            </button>
+          )}
+          {links.issue && (
+            <IssueLink {...links.issue} className="ghost link">
+              {t(home.needsOpenIssue)}
+            </IssueLink>
+          )}
+          {links.asksScreen && (
+            <button className="ghost link" onClick={props.onOpenAsks}>
+              {t(home.needsOpenAsks)}
+            </button>
+          )}
+          <CopyButton text={() => rowText(r)} onError={props.onError} />
+        </div>
       </div>
-      <div className="needs-foot">
-        <WorkspaceTag ws={workspaceTag(props.workspaces, r.workspaceId ?? null)} />
-        {links.taskId && (
-          <button className="ghost link" onClick={() => props.onOpenTask(links.taskId!)}>
-            {t(home.conductorOpenTask)}
-          </button>
-        )}
-        {links.issue && (
-          <IssueLink {...links.issue} className="ghost link">
-            {t(home.needsOpenIssue)}
-          </IssueLink>
-        )}
-        {links.asksScreen && (
-          <button className="ghost link" onClick={props.onOpenAsks}>
-            {t(home.needsOpenAsks)}
-          </button>
-        )}
-        <CopyButton text={() => rowText(r)} onError={props.onError} />
-      </div>
-    </div>
+      {r.next && <Proposal seq={Number(r.key)} index={0} proposal={{ op: r.next.op, done: r.next.done }} workspaces={props.workspaces} tasks={props.tasks} onOpenTask={props.onOpenTask} />}
+    </>
   );
 }
 

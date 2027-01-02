@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { Ask, ConductorSettings, type ConductorWatch } from "@switchboard/protocol";
+import { Ask, ConductorSettings, type AgentEvent, type ConductOp, type ConductorWatch } from "@switchboard/protocol";
 import { unanswered } from "./asks.ts";
 import { CONDUCTOR_PROMPT } from "./conductor-prompt.ts";
-import { isRetry, parsePatrol, patrolDue, patrolNext, patrolPrompt, type PatrolChange, type PatrolPromptInput } from "./conductor-patrol.ts";
+import { heldOf, isRetry, parsePatrol, patrolDue, patrolNext, patrolPrompt, refusedBefore, settleProposals, type Judge, type Judged, type PatrolChange, type PatrolPromptInput } from "./conductor-patrol.ts";
 import { Db } from "./db.ts";
 import { lookAndPatrol } from "./server/conductor-patrol.ts";
 
@@ -235,4 +235,115 @@ test("a patrol is timed after the look before it, not from before the questions 
   } finally {
     db.close();
   }
+});
+
+describe("what can start is told with each PBI the queue holds", () => {
+  const WORKSPACES = 6;
+  const STOPS = 10;
+  const stopsOf = (w: number) => Array.from({ length: STOPS }, (_, i) => ({ number: w * 100 + i, title: `止まり ${w}-${i}`, action: "implement", why: "前提: #12 リリース待ち" }));
+  const queued: ConductorWatch = {
+    at: null,
+    queue: { enabled: true, stalledSince: null, workspaces: Array.from({ length: WORKSPACES }, (_, w) => ({ workspaceId: `w${w}`, name: `開発 ${w}`, running: { count: 0, tasks: [] }, next: { number: 900 + w, title: `次 ${w}`, action: "implement" }, stopped: { count: STOPS, items: stopsOf(w) }, asks: 0 })) } as unknown as ConductorWatch["queue"],
+    working: { count: 0, tasks: [] },
+    stalled: { count: 0, tasks: [] },
+    schedules: { count: 0, failed: [] },
+    asked: { count: 0, tasks: [] },
+  } as ConductorWatch;
+  const watch = { ...queued } as ConductorWatch;
+  const workspaces = Array.from({ length: WORKSPACES }, (_, w) => ({ id: `w${w}`, name: `開発 ${w}` }));
+  const input = (more: Partial<PatrolPromptInput> = {}): PatrolPromptInput => ({ morning: false, now: jst("12:00"), watch, changes: [], asks: [] as Ask[], workspaces: [], said: null, maxBytes: 20_000, ...more });
+  // a PBI's own number, even: advance and close can start; odd: none can
+  const startable = (_ws: string, n: number) => (n % 2 === 0 ? ["進める", "閉じる"] : []);
+
+  test("can start: the next and each stopped PBI say what can start, or that nothing can; the size holds with 6 workspaces and 10 stopped in each", () => {
+    const held = [{ op: { op: "send", taskId: "task_0123", text: "続けて" } as const, text: "Task task_0123 への連絡は、承認待ちのため実行していません" }];
+    const text = patrolPrompt(input({ watch, workspaces, startable, held }));
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(20_000);
+    expect(text).toContain("断られて状態が変わっていない案（書かない）:\n- send task_0123: Task task_0123 への連絡は");
+    for (let w = 0; w < WORKSPACES; w++) {
+      for (const i of stopsOf(w)) {
+        const label = i.number % 2 === 0 ? "（始められる: 進める・閉じる）" : "（始められる工程なし）";
+        expect(text).toContain(`  - #${i.number} 止まり ${w}-${i.number - w * 100}: 前提: #12 リリース待ち${label}`);
+      }
+      const next = 900 + w;
+      expect(text).toContain(`次 #${next} 次 ${w}（implement）${next % 2 === 0 ? "（始められる: 進める・閉じる）" : "（始められる工程なし）"}`);
+    }
+    expect(text).toContain("（始められる: 進める・閉じる）");
+    // without the question of what can start, nothing is said about it
+    expect(patrolPrompt(input({ watch, workspaces }))).not.toContain("（始められ");
+  });
+});
+
+describe("what was refused is not written again until it changed", () => {
+  const advance: ConductOp = { op: "stage", workspaceId: "w", issue: 1, do: "advance", text: "進める" };
+  const check: ConductOp = { ...advance, do: "check" };
+  const patrol = (more: object): AgentEvent => ({ t: "conduct.patrol", morning: false, text: "見立て", proposals: [], ...more }) as AgentEvent;
+  const press = (seq: number, ok: boolean, text: string, more: object = {}): AgentEvent => ({ t: "conduct.result", op: "stage", ok, text, proposal: { seq, index: 0 }, ...more }) as AgentEvent;
+  /** The events in order: event n has the number n and was written at n * 10. */
+  const log = (...evs: AgentEvent[]) => evs.map((ev, i) => ({ ev, seq: i + 1, ts: (i + 1) * 10 }));
+  const starts = (latest = 0): Judge => (op) => ({ startable: true, op, latest });
+  const stops = (why: string, refusal: string | null = why): Judge => (op) => ({ startable: false, op, why, refusal, todo: "ありません", askIds: [], latest: 0 });
+  const settled = (events: ReturnType<typeof log>, judge: Judge, op: ConductOp = advance) => {
+    const r = settleProposals([op], judge, refusedBefore(events));
+    return r.proposals.length ? "offered" : r.blocked.length ? "blocked" : "left out";
+  };
+
+  test("a press the judgement refused: left out for the same reason, told for another, offered as soon as it can start though nothing else happened", () => {
+    const events = log(patrol({ proposals: [advance] }), press(1, false, "#1 の工程は始めていません: 重なり: #1（PR #2: a.ts）"));
+    expect(settled(events, stops("重なり: #1（PR #2: a.ts）"))).toBe("left out");
+    // the reason the press gave, when what stops it is said in other words
+    expect(settled(events, stops("前提: #3 未完", "重なり: #1（PR #2: a.ts）"))).toBe("left out");
+    expect(settled(events, stops("重なり: #1（PR #4: a.ts）"))).toBe("blocked");
+    expect(settled(events, starts())).toBe("offered");
+    // another stage of the same Issue is another proposal
+    expect(settled(events, stops("重なり: #1（PR #2: a.ts）"), check)).toBe("blocked");
+    expect(heldOf(refusedBefore(events), stops("重なり: #1（PR #2: a.ts）")).map((h) => h.op)).toEqual([advance]);
+    expect(heldOf(refusedBefore(events), starts())).toEqual([]);
+  });
+
+  test("one told as blocked is left out while what stops it is the same", () => {
+    const events = log(patrol({ blocked: [{ op: advance, why: "前提: #3 未完", todo: "ありません", askIds: [] }] }));
+    expect([settled(events, stops("前提: #3 未完")), settled(events, stops("前提: #3 取り下げ")), settled(events, starts())]).toEqual(["left out", "blocked", "offered"]);
+  });
+
+  test("a start that failed past the judgement waits for something to happen after it, and a later start takes the refusal out", () => {
+    const events = log(patrol({ proposals: [advance] }), press(1, false, "#1 の工程は始めていません: 候補の定義を読めません", { atStart: true }));
+    expect([settled(events, starts(19)), settled(events, starts(20)), settled(events, starts(21))]).toEqual(["left out", "left out", "offered"]);
+    expect(settled([...events, { ev: press(1, true, "始めました"), seq: 3, ts: 30 }], starts(0))).toBe("offered");
+  });
+
+  test("a refused replacement is counted as the stage it names", () => {
+    const events = log(patrol({ proposals: [advance] }), press(1, false, "x: 理由", { next: check }), press(2, false, "#1 の工程は始めていません: 実行中です"));
+    expect(settled(events, stops("実行中です"), check)).toBe("left out");
+  });
+
+  test("one told as blocked, then offered, is told again when the same thing stops it again", () => {
+    const blocked = patrol({ blocked: [{ op: advance, why: "前提: #3 未完", todo: "ありません", askIds: [] }] });
+    expect(settled(log(blocked, patrol({ proposals: [advance] })), stops("前提: #3 未完"))).toBe("blocked");
+  });
+
+  test("two starts or requests in one workspace are two proposals, the same words once; one reason there is told once", () => {
+    const start = (text: string): ConductOp => ({ op: "start", workspaceId: "w", text });
+    const request = (text: string): ConductOp => ({ op: "request", workspaceId: "w", text });
+    for (const of of [start, request]) {
+      expect(settleProposals([of("ログを調べる"), of("依存を更新する"), of("ログを調べる")], starts(), new Map()).proposals).toEqual([of("ログを調べる"), of("依存を更新する")]);
+      const told = log(patrol({ blocked: [{ op: of("ログを調べる"), why: "フォルダがありません", todo: "ありません", askIds: [] }] }));
+      const other = of("別の依頼");
+      expect([settled(told, stops("フォルダがありません"), other), settled(told, starts(), other)]).toEqual(["left out", "offered"]);
+    }
+  });
+
+  test("what is refused last is named first: past the rows the prompt has, the oldest are the ones counted", () => {
+    const send = (i: number): ConductOp => ({ op: "send", taskId: `task_${i}`, text: "続けて" });
+    const events = log(...Array.from({ length: 12 }, (_, i) => patrol({ blocked: [{ op: send(i), why: "その id の Task はありません", todo: "ありません", askIds: [] }] })));
+    expect(heldOf(refusedBefore(events), stops("その id の Task はありません")).map((h) => (h.op as { taskId: string }).taskId)).toEqual(Array.from({ length: 12 }, (_, i) => `task_${11 - i}`));
+  });
+
+  test("a judgement that throws drops its proposal alone, and two that come to the same stage are one", () => {
+    const judge: Judge = (op): Judged => {
+      if (op.op === "start") throw new Error("読めない");
+      return { startable: true, op: op.op === "stage" ? check : op, latest: 0 };
+    };
+    expect(settleProposals([advance, { op: "start", workspaceId: "w", text: "調べる" }, check], judge, new Map())).toEqual({ proposals: [check], blocked: [] });
+  });
 });

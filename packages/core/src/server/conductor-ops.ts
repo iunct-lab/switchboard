@@ -7,24 +7,22 @@
  * alone.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { choiceKey, ConductOp, myTurnAsks, type AgentEvent, type Ask, type AskAnswer, type AskAnswerResult, type ConductFence, type ConductProposalRef, type NotifyWhen, type Workspace } from "@switchboard/protocol";
+import { choiceKey, ConductOp, myTurnAsks, type AgentEvent, type Ask, type AskAnswer, type AskAnswerResult, type BacklogAction, type ConductFence, type ConductProposalRef, type NotifyWhen, type Workspace } from "@switchboard/protocol";
 import { GATE_PREFIX } from "../asks-gate.ts";
 import { isWithdrawnAsk, QUESTION_WITHDRAWN } from "../backlog-edit.ts";
 import { ACTION_NAME, PROPOSAL_PRESSED } from "../backlog-prompt.ts";
 import { storedIssueReader } from "../backlog-stored.ts";
 import { hidesNudges, MAX_RULES, rulesOf } from "../conductor-rules.ts";
 import type { Db } from "../db.ts";
-import { findGrantSentences, parseMergeGrants } from "../merge-grants.ts";
-import { inReleaseFolder, RELEASE_FOLDER_CLOSED } from "../release-folder.ts";
 import { isWorking } from "../task-status.ts";
-import { noSendReason, takeWords, type Heard } from "./conductor.ts";
+import { takeWords, type Heard } from "./conductor.ts";
 import { keepRules } from "./conductor-nudges.ts";
 import { awaitReturn } from "./conductor-returns.ts";
+import { actionOf, holdsGrant, otherStage, proposalRefusal, refusalOf, replacedSentence, whatStops } from "./conductor-proposals.ts";
 import type { ServerContext } from "./context.ts";
 import { isConfigAsk } from "./workspace-config.ts";
 
-type Context = Pick<ServerContext, "db" | "cfg" | "tasks" | "currentAsks" | "submitAnswer" | "startRequestTask" | "createRouted" | "choiceOf" | "deviceAuths" | "judgeStop" | "requestStage" | "activeStageTask" | "broadcast" | "opts">;
+type Context = Pick<ServerContext, "db" | "cfg" | "tasks" | "currentAsks" | "submitAnswer" | "startRequestTask" | "createRouted" | "choiceOf" | "deviceAuths" | "judgeStop" | "requestStage" | "activeStageTask" | "broadcast" | "opts" | "storedBacklogReleased" | "backlogReads" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "leaseRepository" | "leases" | "stageRefusal" | "workspaceRefusal" | "upstreamFor">;
 type ResultEvent = Extract<AgentEvent, { t: "conduct.result" }>;
 type Result = Omit<ResultEvent, "t" | "op" | "proposal">;
 /** What an operation goes on: the person's messages of the turn that wrote it, or their press on a patrol's proposal. */
@@ -35,7 +33,6 @@ type Show = NonNullable<Result["shows"]>[number];
 /** The kinds of question words may answer. A tool approval, a wait and a notice are answered by their buttons. */
 const BY_WORDS: ReadonlySet<Ask["kind"]> = new Set(["decision", "check", "stop", "confirmation"]);
 
-const holdsGrant = (s: string): boolean => findGrantSentences(s).length > 0 || s.split(/\r?\n/).some((line) => parseMergeGrants(line).length > 0);
 const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
 /** A title or an answer as a result names it: its first words. */
 const short = (s: string): string => {
@@ -157,8 +154,11 @@ async function show(sc: Context, op: ConductOp & { op: "show" }): Promise<Result
   return { ok: true, text: `問いを ${shows.size} 件出しました${misses.length ? `（${misses.join("／")}）` : ""}`, shows: [...shows.values()] };
 }
 
+/** The text a request is filed with: the conductor's, and whose words it stands on. */
+const filedText = (op: ConductOp & { op: "request" }, from: From): string => `${op.text}\n\n${saidBy(from)}`;
+
 async function request(sc: Context, op: ConductOp & { op: "request" }, ws: Workspace, from: From): Promise<Result> {
-  const r = await sc.startRequestTask({ text: `${op.text}\n\n${saidBy(from)}`, workspaceId: ws.id });
+  const r = await sc.startRequestTask({ text: filedText(op, from), workspaceId: ws.id });
   if ("error" in r) return refused(op, r.error);
   if ("upstream" in r) return refused(op, `この構成では Switchboard への要望は上流に出します${r.upstream.url ? `: ${r.upstream.url}` : ""}`);
   sc.deviceAuths.arm(r.task.id);
@@ -174,10 +174,7 @@ async function stage(sc: Context, op: ConductOp & { op: "stage" }, ws: Workspace
 }
 
 function start(sc: Context, op: ConductOp & { op: "start" }, ws: Workspace, from: From): Result {
-  if (sc.cfg.releaseOnly && (ws.kind === "meta" || inReleaseFolder(sc.cfg.home, ws.path))) return refused(op, RELEASE_FOLDER_CLOSED);
-  if (!existsSync(ws.path)) return refused(op, "workspace のフォルダがありません");
   const about = op.issue === undefined ? null : storedIssueReader(sc.db).issue(ws.id, op.issue);
-  if (op.issue !== undefined && !about) return refused(op, `#${op.issue} はこの workspace のバックログの写しにありません`);
   const { runner, model, effort } = sc.choiceOf("manual");
   // `#<number> ` at the head of a title is what ties a Task of no stage to its Issue
   const title = op.issue === undefined ? {} : { title: `#${op.issue} ${short(op.text)}` };
@@ -188,11 +185,8 @@ function start(sc: Context, op: ConductOp & { op: "start" }, ws: Workspace, from
 }
 
 async function send(sc: Context, op: ConductOp & { op: "send" }, from: From): Promise<Result> {
-  // by its whole id, whether it is at work, finished or archived
-  const to = sc.db.getTask(op.taskId);
-  if (!to) return refused(op, "その id の Task はありません");
-  const why = noSendReason(sc.db, to);
-  if (why) return refused(op, why, to.id);
+  // by its whole id, whether it is at work, finished or archived (carryOut has checked it is one)
+  const to = sc.db.getTask(op.taskId)!;
   const finished = !isWorking(to, "display");
   // another Task's words to the runner: not the person's, and no answer to any of the Task's stops
   const pressed = "words" in from ? "" : `\n\n${PROPOSAL_PRESSED}`;
@@ -225,13 +219,13 @@ async function carryOut(sc: Context, op: ConductOp, from: From): Promise<Result>
   // whatever the record holds: a question is answered by the person's words or its buttons, never by a proposal
   if (op.op === "answer") return "words" in from ? answer(sc, op, from.words) : refused(op, "見回りの案からは、問いには答えません。問いのカードのボタンで答えてください");
   if (op.op === "show") return "words" in from ? show(sc, op) : refused(op, "見回りの案からは、問いは出しません");
-  // the text is the conductor's: a grant sentence in it goes nowhere
-  if (holdsGrant(op.text)) return refused(op, "許可の文は、指揮からは運びません", taskOf(sc, op));
+  // the checks before any start are the proposal's judgement (conductor-proposals.ts): the same the patrol reads
+  const why = proposalRefusal(sc, op, undefined, op.op === "request" ? filedText(op, from) : undefined);
+  if (why) return refused(op, why, op.op === "stage" ? sc.activeStageTask(op.workspaceId, op.issue)?.id : taskOf(sc, op));
   // what the person is told is theirs to say: from their own turn alone
   if (op.op === "notify") return "words" in from ? notify(sc, op) : refused(op, "知らせ方は、指揮の入力欄で頼んでください");
   if (op.op === "send") return send(sc, op, from);
-  const ws = sc.db.getWorkspace(op.workspaceId);
-  if (!ws) return refused(op, "その workspace はありません");
+  const ws = sc.db.getWorkspace(op.workspaceId)!;
   return op.op === "request" ? request(sc, op, ws, from) : op.op === "stage" ? stage(sc, op, ws, from) : start(sc, op, ws, from);
 }
 
@@ -242,18 +236,44 @@ const record = (sc: Context, taskId: string, op: ConductOp | null, result: Resul
   return ev;
 };
 
+/**
+ * What a refused proposal of a patrol leaves the person: the stage of the same Issue that can start instead (`next`,
+ * pressed as the result's own), else what stops it and what they do about it (`todo`). Read from the store as it is now.
+ * `atStart`: a stage or a send that the judgement passes now was refused at its start, not by the judgement, so the
+ * patrol holds it back until its Issue or Task changes. A failure here leaves the refusal as it is, without them.
+ */
+async function afterRefusal(sc: Context, op: ConductOp, why: string): Promise<Pick<Result, "next" | "todo" | "atStart">> {
+  try {
+    const ws = op.op === "stage" ? sc.db.getWorkspace(op.workspaceId) : null;
+    const item = (ws && op.op === "stage" && (await sc.storedBacklogReleased(ws)).items.find((i) => i.number === op.issue)) || null;
+    const atStart = (op.op === "stage" || op.op === "send") && refusalOf(sc, op, item) === null ? { atStart: true } : {};
+    if (op.op === "stage" && ws && item && !sc.workspaceRefusal(ws)) {
+      const other = otherStage(sc, ws, item, op.do);
+      if (other) return { next: { op: "stage", workspaceId: op.workspaceId, issue: op.issue, do: other.do, text: replacedSentence(actionOf(item, op.do), why, other.action) }, ...atStart };
+    }
+    const stops = whatStops(op, item, (await sc.currentAsks()).asks, why);
+    return { todo: `止めているもの: ${stops.why}。あなたがすること: ${stops.todo}`, ...atStart };
+  } catch (e) {
+    console.warn(`conductor: what to do after a refused proposal is not known (${String((e as Error).message ?? e)})`);
+    return {};
+  }
+}
+
 /** Carries out one operation, records what came of it, and waits for the end of the Task it set to work. */
 async function carryAndRecord(sc: Context, taskId: string, op: ConductOp, from: From, proposal?: ConductProposalRef): Promise<ResultEvent> {
   try {
     // read before the words go: the Task's next end from here is the answer to them
     const since = op.op === "send" ? sc.db.nextSeq(op.taskId) : 0;
     const result = await carryOut(sc, op, from);
-    const ev = record(sc, taskId, op, result, proposal);
+    const after = proposal && !result.ok ? await afterRefusal(sc, op, result.text.slice(refused(op, "").text.length)) : {};
+    const ev = record(sc, taskId, op, { ...result, ...after }, proposal);
     // every operation but an answer to a question (a shown one has no Task) sets a Task to work, whose end is told in the conversation
     if (result.ok && result.taskId && op.op !== "answer") awaitReturn(sc, result.taskId, since);
     return ev;
   } catch (e) {
-    return record(sc, taskId, op, refused(op, String((e as Error).message ?? e), taskOf(sc, op)), proposal);
+    // an exception while the start is carried out: the judgement had passed the operation before it (a stage or a send)
+    const atStart = proposal && (op.op === "stage" || op.op === "send") ? { atStart: true } : {};
+    return record(sc, taskId, op, { ...refused(op, String((e as Error).message ?? e), taskOf(sc, op)), ...atStart }, proposal);
   }
 }
 
@@ -293,7 +313,8 @@ const pressing = new WeakMap<Db, Set<string>>();
 export async function runProposal(sc: Context, { seq, index }: ConductProposalRef): Promise<ResultEvent | { error: string; status: 404 | 409 }> {
   const conductor = sc.db.conductorTask();
   const ev = conductor ? sc.db.getEvent(conductor.id, seq)?.ev : null;
-  const op = ev?.t === "conduct.patrol" ? ConductOp.safeParse(ev.proposals[index]).data : undefined;
+  // a refused stage's replacement is the result's own `next`, pressed as `{ seq: the result, index: 0 }`
+  const op = ev?.t === "conduct.patrol" ? ConductOp.safeParse(ev.proposals[index]).data : ev?.t === "conduct.result" && index === 0 && ev.next ? ConductOp.safeParse(ev.next).data : undefined;
   if (!conductor || !op) return { error: "その案はありません", status: 404 };
   const running = pressing.get(sc.db) ?? new Set<string>();
   pressing.set(sc.db, running);

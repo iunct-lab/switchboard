@@ -127,6 +127,12 @@ export const AgentEvent = z.discriminatedUnion("t", [
     shows: z.array(z.object({ askId: z.string(), choice: z.string().optional() })).optional(),
     /** Set on the result of a proposal the person pressed: which one. */
     proposal: ConductProposalRef.optional(),
+    /** A refused stage of a proposal that another stage of the same Issue can start: the proposal that replaces it, pressed as `{ seq: this event, index: 0 }`. */
+    next: ConductOp.optional(),
+    /** What the person can do next, when the refused proposal has no `next`: a sentence the app wrote. */
+    todo: z.string().optional(),
+    /** A pressed proposal the judgement passed before the press and the start still refused: the Issue's or Task's change after this counts. */
+    atStart: z.boolean().optional(),
   }),
   /**
    * The conductor's conversation was parted here: a new session took over (`by: "app"`), or the person started a new topic
@@ -189,7 +195,14 @@ export const AgentEvent = z.discriminatedUnion("t", [
    * What the conductor wrote at a patrol, a turn the app started by the clock: recorded by the daemon on the conductor's
    * Task, never emitted by an adapter. `proposals` are only kept: nothing runs one by being recorded, and one runs when the person presses its button.
    */
-  z.object({ t: z.literal("conduct.patrol"), morning: z.boolean(), text: z.string(), proposals: z.array(ConductOp) }),
+  z.object({
+    t: z.literal("conduct.patrol"),
+    morning: z.boolean(),
+    text: z.string(),
+    proposals: z.array(ConductOp),
+    /** What the patrol could not offer: an operation that cannot start, what holds it, what the person does, and the questions of theirs that answer it. Absent when none. */
+    blocked: z.array(z.object({ op: ConductOp, why: z.string(), todo: z.string(), askIds: z.array(z.string()) })).optional(),
+  }),
   z.object({
     t: z.literal("message.delta"),
     role: z.enum(["assistant", "user"]),

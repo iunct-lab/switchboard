@@ -3,9 +3,9 @@
  * what moved and writes what it makes of it there (`conduct.patrol`). What it writes is recorded and nothing else: no
  * Task is started or told, no question answered, nothing permitted.
  */
-import type { PatrolState } from "@switchboard/protocol";
+import type { Ask, Backlog, ConductOp, PatrolState } from "@switchboard/protocol";
 import { quietAsk } from "../asks-holds.ts";
-import { isRetry, patrolDue, patrolNext, morningOf, parsePatrol, patrolPrompt, type PatrolChange } from "../conductor-patrol.ts";
+import { heldOf, isRetry, patrolDue, patrolNext, morningOf, parsePatrol, patrolPrompt, refusedBefore, settleProposals, type Judge, type PatrolChange } from "../conductor-patrol.ts";
 import { rulesOf } from "../conductor-rules.ts";
 import { patrolsOf } from "../conductor-context.ts";
 import type { Db } from "../db.ts";
@@ -14,6 +14,7 @@ import { ledgerRowFor } from "../pricing.ts";
 import { runSuggestionTurn } from "../suggest-llm.ts";
 import { conductorRun, ensureConductor } from "./conductor.ts";
 import { hiddenNow, lookForNudges, raiseQuiet, shownNudges } from "./conductor-nudges.ts";
+import { judgeProposal, refusalOf, type ProposalCtx } from "./conductor-proposals.ts";
 import { returnOf } from "./conductor-returns.ts";
 import { watchNow } from "./conductor-watch.ts";
 import type { ServerContext } from "./context.ts";
@@ -24,7 +25,28 @@ const REPLY_CHARS = 300;
 const CUT_OFF = "見回りの途中でデーモンが止まりました";
 const DAY_MS = 24 * 3600_000;
 
-type Context = Pick<ServerContext, "db" | "cfg" | "tasks" | "adapterMap" | "choiceOf" | "autoRunner" | "settings" | "opts" | "judgeStop" | "pricingTable" | "readModel" | "loginKindOf" | "lastAsks" | "watch" | "broadcast">;
+type Context = Pick<ServerContext, "db" | "cfg" | "tasks" | "adapterMap" | "choiceOf" | "autoRunner" | "settings" | "opts" | "judgeStop" | "pricingTable" | "readModel" | "loginKindOf" | "lastAsks" | "watch" | "broadcast"> & ProposalCtx;
+
+/** The stored Issue a stage proposal is about, from the backlog read before the turn (null: none of that workspace and number). */
+const itemOf = (backlog: Backlog, op: ConductOp) => (op.op === "stage" ? (backlog.items.find((i) => i.workspaceId === op.workspaceId && i.number === op.issue) ?? null) : null);
+
+/** The judgement of the proposals on the backlog and the questions the patrol read: nothing is read again. */
+const judgeOn = (sc: Context, got: { asks: Ask[]; backlog: Backlog }): Judge => (op) => judgeProposal(sc, op, itemOf(got.backlog, op), got.asks);
+
+/** The labels of the stages that can start on a PBI now, by the same judgement (`refusalOf`), memoized for one patrol. */
+const startsOn = (sc: Context, got: { backlog: Backlog }) => {
+  const memo = new Map<string, string[]>();
+  const labels = { advance: "進める", check: "確かめる", close: "閉じる" } as const;
+  return (workspaceId: string, number: number): string[] => {
+    const key = `${workspaceId}#${number}`;
+    const known = memo.get(key);
+    if (known) return known;
+    const item = itemOf(got.backlog, { op: "stage", workspaceId, issue: number, do: "advance", text: "" });
+    const found = (["advance", "check", "close"] as const).filter((doing) => refusalOf(sc, { op: "stage", workspaceId, issue: number, do: doing, text: "" }, item) === null).map((doing) => labels[doing]);
+    memo.set(key, found);
+    return found;
+  };
+};
 
 /** One patrol at a time, and one look at a time before it. */
 const patrolling = new WeakSet<Db>();
@@ -83,6 +105,8 @@ export async function patrol(sc: Context, now: number): Promise<void> {
   try {
     const run = conductorRun(sc);
     const conductor = ensureConductor(sc);
+    const events = sc.db.listEvents(conductor.id);
+    const judge = judgeOn(sc, got);
     const prompt = patrolPrompt({
       morning,
       now,
@@ -90,8 +114,10 @@ export async function patrol(sc: Context, now: number): Promise<void> {
       changes: moved.map((n) => changeOf(sc.db, n, now)),
       asks: got.asks,
       workspaces: sc.db.listWorkspaces(),
-      said: patrolsOf(sc.db.listEvents(conductor.id)).at(-1)?.text ?? null,
+      said: patrolsOf(events).at(-1)?.text ?? null,
       rules: rulesOf(sc.db),
+      startable: startsOn(sc, got),
+      held: heldOf(refusedBefore(events), judge),
       maxBytes: settings.situationBytes,
     });
     const text = await runSuggestionTurn(
@@ -113,7 +139,11 @@ export async function patrol(sc: Context, now: number): Promise<void> {
     if (sc.judgeStop.signal.aborted) return;
     const { say, proposals } = parsePatrol(text);
     sc.db.sqlite.transaction(() => {
-      if (say) sc.tasks.record(conductor.id, { t: "conduct.patrol", morning, text: say, proposals });
+      if (say) {
+        // judged before it is written: what cannot start is not offered, and what is told as blocked says what stops it
+        const settled = settleProposals(proposals, judgeOn(sc, got), refusedBefore(sc.db.listEvents(conductor.id)));
+        sc.tasks.record(conductor.id, { t: "conduct.patrol", morning, text: say, proposals: settled.proposals, ...(settled.blocked.length ? { blocked: settled.blocked } : {}) });
+      }
       sc.db.endPatrol(id, { session, wrote: !!say, error: null });
     })();
   } catch (e) {

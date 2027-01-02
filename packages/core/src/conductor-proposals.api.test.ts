@@ -1,13 +1,16 @@
 // test-reads: packages/core/fixtures/
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { readConductFence, type AgentEvent, type AskList, type ConductOp, type ConductorWatchReply, type RunnerAdapter, type RunnerSession, type StartOptions } from "@switchboard/protocol";
-import { NO_GH, NO_HISTORY, boot, fakeAdapter, fakeGh, j, metaId, queued, startServer, useBacklogDaemon, waitFor } from "./api-test-harness.ts";
+import { readConductFence, type AgentEvent, type Ask, type AskList, type BacklogItem, type ConductOp, type ConductorWatchReply, type RunnerAdapter, type RunnerSession, type StartOptions, type Workspace } from "@switchboard/protocol";
+import { NO_GH, NO_HISTORY, boot, fakeAdapter, fakeGh, j, metaId, queued, refreshed, startServer, useBacklogDaemon, waitFor } from "./api-test-harness.ts";
+import type { GhRunner } from "./backlog-gh.ts";
 import { loadConfig } from "./config.ts";
 import { patrolsOf, situationOf } from "./conductor-context.ts";
 import { parsePatrol } from "./conductor-patrol.ts";
 import type { CoreServer } from "./server.ts";
 import { runProposal } from "./server/conductor-ops.ts";
+import { otherStage, proposalRefusal, whatStops } from "./server/conductor-proposals.ts";
+import { stageRefusal, workspaceRefusal } from "./server/stage-request.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -25,7 +28,7 @@ interface Run {
 }
 
 /** The daemon with a runner the test drives: a Task ends its turn at once, but with `@hold` (stays at work) or `@ask` (waits on a tool approval). */
-async function daemon() {
+async function daemon(gh: GhRunner = fakeGh().gh) {
   const runs: Run[] = [];
   let sessions = 0;
   const adapter: RunnerAdapter = {
@@ -54,7 +57,7 @@ async function daemon() {
       return session;
     },
   };
-  let base = await boot(fakeGh().gh, adapter);
+  let base = await boot(gh, adapter);
   const db = () => core!.db;
   db().setSetting("settings", { judge: { enabled: false }, evals: { judge: { enabled: false } }, titles: { auto: false }, maxRunners: 8 });
   const screen = (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
@@ -175,6 +178,7 @@ test("a second press while the first is still being carried out starts nothing",
   const started = new Promise<void>((r) => (finish = r));
   const sc = {
     db: { conductorTask: () => ({ id: "c" }), getEvent: () => ({ ev: { t: "conduct.patrol", proposals: [{ op: "request", workspaceId: "w", text: "要望" }] } }), listEvents: () => [], getWorkspace: () => ({ id: "w" }) },
+    metaWorkspace: () => ({ id: "w" }), backlogReads: () => true, currentAsks: async () => ({ asks: [] }),
     startRequestTask: async () => (starts++, await started, { error: "止めた", status: 409 }),
     tasks: { record: () => {} },
   } as unknown as Parameters<typeof runProposal>[0];
@@ -261,3 +265,159 @@ test("a send is checked as the Task is when the button is pressed, and a refused
   await waitFor(async () => d.db().getTask(asking)!.status !== "waiting");
   expect((await d.press(seq, 0)).body).toMatchObject({ ok: true });
 }, 20_000);
+
+/** The judgement with what the daemon gives it, over the daemon's own database (one machine: no lease). */
+function judgeOf(d: Awaited<ReturnType<typeof daemon>>): Parameters<typeof proposalRefusal>[0] {
+  const sc = { db: d.db(), cfg: { releaseOnly: false, home }, backlogReads: (w: Workspace) => w.devFlow !== false, DEVELOP_SELF_OFF: "", metaWorkspace: () => d.db().getWorkspace(metaId()), activeStageTask: (w: string, n: number) => d.db().activeStageTask(w, n), leaseRepository: () => null, leases: null, upstreamFor: () => ({ url: null, text: "" }) } as Record<string, unknown>;
+  sc.stageRefusal = (input: Parameters<typeof stageRefusal>[1]) => stageRefusal(sc as never, input);
+  sc.workspaceRefusal = (w: Workspace) => workspaceRefusal(sc as never, w);
+  return sc as never;
+}
+const itemOf = async (d: Awaited<ReturnType<typeof daemon>>, n: number, refresh = false) => (await refreshed(d.base(), refresh)).items.find((i) => i.number === n) ?? null;
+
+/** fakeGh whose in-progress 305 has one open Task that names `src/a.ts`: an open PR of `openPulls` with that file overlaps it. */
+const overlappingGh = (): GhRunner => {
+  const inner = fakeGh().gh;
+  return async (args, cwd) => {
+    const r = await inner(args, cwd);
+    if (!args.find((a) => a.startsWith("query="))?.includes("comments(last:")) return r;
+    const body = JSON.parse(r.stdout);
+    body.data.repository.i305 = { ...body.data.repository.i305, subIssues: { nodes: [{ number: 3051, state: "OPEN", labels: { nodes: [{ name: "type:task" }] }, body: "触る場所: `src/a.ts`", comments: { nodes: [] } }] } };
+    return { ...r, stdout: JSON.stringify(body) };
+  };
+};
+const OVERLAPPING = { number: 900, files: ["src/a.ts"], headRefName: "sb/999-x" };
+
+test("same answer: what the judgement says before is what the press does, for every stage by every operation, an overlap, a stage Task at work and a Task that waits", async () => {
+  openPulls = [OVERLAPPING];
+  const d = await daemon(overlappingGh());
+  const meta = metaId();
+  const judge = judgeOf(d);
+  const seen: string[] = [];
+  const both = async (name: string, op: ConductOp, item?: BacklogItem | null) => {
+    const before = proposalRefusal(judge, op, item);
+    const { body } = await d.press(d.patrol([op]), 0);
+    expect([name, body.ok, body.ok ? null : body.text.slice(body.text.indexOf(": ") + 2)]).toEqual([name, before === null, before]);
+    seen.push(`${name} ${before === null ? "starts" : "refused"}`);
+  };
+  const stage = async (issue: number, does: "advance" | "check" | "close", text = "頼む") => both(`${(await itemOf(d, issue))?.stage ?? "none"} ${does}`, { op: "stage", workspaceId: meta, issue, do: does, text }, await itemOf(d, issue));
+  // each started stage Task ends its turn at once, so the next operation meets the stage alone
+  for (const issue of [302, 301, 303, 304, 305, 307]) for (const does of ["check", "close", "advance"] as const) {
+    await stage(issue, does);
+    await waitFor(async () => !d.db().activeStageTask(meta, issue));
+  }
+  expect(seen).toEqual([
+    "request check refused", "request close refused", "request advance starts",
+    "derived check refused", "derived close refused", "derived advance refused",
+    "needs-tasks check refused", "needs-tasks close refused", "needs-tasks advance starts",
+    "ready check refused", "ready close refused", "ready advance starts",
+    // 305 overlaps the open PR: its implementation does not start, its status check does
+    "in-progress check starts", "in-progress close refused", "in-progress advance refused",
+    // 307: its Tasks are all closed
+    "in-progress check starts", "in-progress close starts", "in-progress advance starts",
+  ]);
+  expect(d.results().find((r) => r.text.includes("重なり"))?.text).toContain("PR #900: src/a.ts");
+
+  // a stage Task that the app itself goes on with at a date
+  const resting = d.db().lastStageTask(meta, 303)!.id;
+  core!.tasks.recordStop(resting, { id: "wait", op: "待つ", target: "x", reason: "depends", safety: "read-only", evidence: "期日", state: "waiting", conditions: [{ key: "after", value: new Date(Date.now() + 86_400_000).toISOString(), met: false }], actions: [] }, "runner");
+  await stage(303, "advance");
+  expect(d.results().at(-1)!.text).toContain("が待っています（after ");
+
+  await stage(304, "advance", "@hold");
+  await stage(304, "advance");
+  expect(d.results().at(-1)!.text).toContain("実行中です");
+  await stage(999, "advance");
+
+  const asking = await d.task("承認待ち", "@ask");
+  const finished = await d.task("終わった Task");
+  const question = await d.task("質問した Task");
+  core!.tasks.record(question, { t: "question.ask", id: "q1", questions: [{ question: "どちら", header: "方式", multiSelect: false, options: [{ label: "A", description: "" }, { label: "B", description: "" }] }] });
+  core!.tasks.record(question, { t: "session.end", status: "ok" });
+  seen.length = 0;
+  for (const [name, taskId] of [["approval", asking], ["question", question], ["finished", finished], ["none", "task_000000000000"]] as const) await both(name, { op: "send", taskId, text: "続けて" });
+  await both("start", { op: "start", workspaceId: meta, text: "調べる" });
+  await both("start of no Issue", { op: "start", workspaceId: meta, issue: 999, text: "調べる" });
+  await both("start of a grant", { op: "start", workspaceId: meta, text: "PR #1 をマージしてよい" });
+  await both("request", { op: "request", workspaceId: meta, text: "要望" });
+  await both("no workspace", { op: "request", workspaceId: "ws_none", text: "要望" });
+  expect(seen).toEqual(["approval refused", "question refused", "finished starts", "none refused", "start starts", "start of no Issue refused", "start of a grant refused", "request starts", "no workspace refused"]);
+}, 60_000);
+
+test("next: a proposal the state has refused since names the stage that can start, and its press starts that once", async () => {
+  const d = await daemon(overlappingGh());
+  const op: ConductOp = { op: "stage", workspaceId: metaId(), issue: 305, do: "advance", text: "305 を進める" };
+  const seq = d.patrol([op]);
+  expect(proposalRefusal(judgeOf(d), op, await itemOf(d, 305))).toBeNull();
+  openPulls = [OVERLAPPING];
+  await waitFor(async () => !!(await itemOf(d, 305, true))?.overlap?.hits.length);
+
+  const refusedBy = (await d.press(seq, 0)).body;
+  expect(refusedBy).toMatchObject({ ok: false, next: { op: "stage", workspaceId: metaId(), issue: 305, do: "check" } });
+  expect(refusedBy.todo).toBeUndefined();
+  expect((refusedBy.next as { text: string }).text).toMatch(/^「実装」は始められないので（重なり: #305（PR #900: src\/a\.ts））、始められる「状況確認」に替えた案です。$/);
+  // nothing runs by being recorded
+  expect(d.tasks()).toEqual([]);
+  const result = d.db().listEvents(d.conductor).at(-1)!.seq;
+  const twice = await Promise.all([d.press(result, 0), d.press(result, 0)]);
+  expect(twice.map((r) => r.status).sort()).toEqual([200, 409]);
+  expect((await d.press(result, 0)).status).toBe(409);
+  expect((await d.press(result, 1)).status).toBe(404);
+  expect(d.tasks().map((t) => t.stage)).toEqual([{ issue: 305, action: "check" }]);
+
+  // checked, and nothing happened since: no stage is left to offer, so what stops it and what the person does is said
+  await waitFor(async () => !d.db().activeStageTask(metaId(), 305));
+  const last = (await d.press(seq, 0)).body;
+  expect(last.next).toBeUndefined();
+  expect(last.todo).toBe("止めているもの: 重なり: #305（PR #900: src/a.ts）。あなたがすること: ありません（この件であなたの返事を待つ問いは無い）");
+  expect(d.tasks()).toHaveLength(1);
+  // one that is no stage: the reason, and the question of the Task it names
+  const asking = await d.task("承認待ち", "@ask");
+  await waitFor(async () => (await d.asks()).some((a) => a.task?.id === asking && a.state === "open"));
+  expect((await d.press(d.patrol([{ op: "send", taskId: asking, text: "続けて" }]), 0)).body.todo).toContain("その Task の問いに答える");
+}, 30_000);
+
+test("what stops an Issue names the questions on it and on what holds it, in its own workspace alone; a status check is offered again once something happened since", async () => {
+  const item = { number: 305, type: "pbi", stage: "in-progress", workspaceId: "w", waits: [], waitsUntil: null, prereqs: [{ kind: "issue", number: 12, state: "pending", need: "release" }, { kind: "issue", number: 13, state: "met", need: "done" }], events: [{ key: "answer:#305@1", at: 10 }], sync: { conflicts: [] }, progress: { closableByApi: false }, overlap: { hits: [{ ref: "Task #77", path: "a.ts", pbi: 70 }], unknown: null, uncounted: [] } } as unknown as BacklogItem;
+  const ask = (id: string, number: number, workspace = "w") => ({ id, kind: "decision", state: "open", needs: "person", issue: { number }, workspace: { id: workspace } }) as unknown as Ask;
+  const op: ConductOp = { op: "stage", workspaceId: "w", issue: 305, do: "advance", text: "進める" };
+  const stops = whatStops(op, item, [ask("other", 12, "x"), ask("met", 13), ask("holder", 70), ask("prereq", 12)], "断った理由");
+  expect(stops).toEqual({ why: "前提: #12 リリース待ち / 重なり: #305（Task #77: a.ts）", todo: "#70・#12 の問いに答える", askIds: ["holder", "prereq"] });
+  expect(whatStops(op, { ...item, prereqs: [{ ...item.prereqs[0]!, state: "withdrawn" }] } as BacklogItem, [], "断った理由").todo).toBe("前提の行を直す");
+  // a release that cannot be told is waited for, not mended
+  expect(whatStops(op, { ...item, prereqs: [{ kind: "pr", number: 12, state: "unknown", need: "release" }] } as BacklogItem, [], "断った理由").todo).toStartWith("ありません");
+  expect(whatStops(op, { ...item, prereqs: [], overlap: null, waitsUntil: { at: "2027-03-01T00:00:00+09:00", met: false } } as unknown as BacklogItem, [], "断った理由").why).toBe("期日待ち: 2027-03-01T00:00:00+09:00 まで");
+  expect(whatStops(op, { ...item, prereqs: [], overlap: null, sync: { conflicts: [{}] } } as unknown as BacklogItem, [], "断った理由")).toEqual({ why: "断った理由", todo: "Backlog で競合を解消する", askIds: [] });
+
+  const sc = (createdAt: number) => ({ db: { lastStageTask: () => ({ createdAt, stage: { action: "check" } }) }, stageRefusal: ({ action }: { action: string }) => (action === "check" ? { action } : { error: "x", status: 409 }) }) as unknown as Parameters<typeof otherStage>[0];
+  expect(otherStage(sc(20), {} as Workspace, item, "advance")).toBeNull();
+  expect(otherStage(sc(5), {} as Workspace, item, "advance")).toEqual({ do: "check", action: "check" });
+});
+
+test("a lease seen of another machine refuses the judgement alone: a start asks for the lease itself", () => {
+  const item = { number: 304, type: "pbi", stage: "ready", sync: { conflicts: [] }, progress: { closableByApi: false }, overlap: null } as unknown as BacklogItem;
+  const until = Date.now() + 60_000;
+  const sc = { db: { lastStageTask: () => null }, cfg: { releaseOnly: false }, activeStageTask: () => null, leaseRepository: () => "acme/app", leases: { heldElsewhere: () => ({ holder: "B", until }) } } as unknown as Parameters<typeof stageRefusal>[0];
+  const ws = { id: "w" } as Workspace;
+  expect(stageRefusal(sc, { ws, item, action: "advance" })).toMatchObject({ error: expect.stringContaining("B"), status: 409, leased: "complete" });
+  expect(stageRefusal({ ...sc, activeStageTask: () => ({ id: "t1" }) } as never, { ws, item, action: "advance" })).toEqual({ error: "#304 の工程 Task が実行中です", status: 409, taskId: "t1" });
+});
+
+test("a refused request links upstream with all it would be filed with, and a stage refused by its workspace links the Task at work", async () => {
+  const log: AgentEvent[] = [];
+  const op = (o: ConductOp) => ({ ev: { t: "conduct.patrol", proposals: [o] } });
+  let recorded: ReturnType<typeof op>;
+  const ws = { id: "w", name: "作業", path: "/nonexistent-folder", kind: "meta" };
+  const sc = {
+    db: { conductorTask: () => ({ id: "c" }), getEvent: () => recorded, listEvents: () => [], getWorkspace: () => ws },
+    metaWorkspace: () => ws, backlogReads: () => false, currentAsks: async () => ({ asks: [] }), storedBacklogReleased: async () => ({ items: [] }),
+    upstreamFor: (_: Workspace, text: string) => ({ url: `https://example.com/?what=${text}`, text }),
+    workspaceRefusal: (w: Workspace) => workspaceRefusal(sc as never, w), activeStageTask: () => ({ id: "task_at_work" }),
+    tasks: { record: (_: string, ev: AgentEvent) => void log.push(ev) },
+  } as unknown as Parameters<typeof runProposal>[0];
+  recorded = op({ op: "request", workspaceId: "w", text: "速くする" });
+  expect((await runProposal(sc, { seq: 1, index: 0 }) as { text: string }).text).toEndWith(`https://example.com/?what=速くする\n\n${PRESSED}`);
+  recorded = op({ op: "stage", workspaceId: "w", issue: 304, do: "advance", text: "進める" });
+  expect(await runProposal(sc, { seq: 2, index: 0 })).toMatchObject({ ok: false, text: expect.stringContaining("workspace directory does not exist"), taskId: "task_at_work" });
+  expect(log).toHaveLength(2);
+});

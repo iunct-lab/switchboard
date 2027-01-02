@@ -17,6 +17,11 @@
  * starts nothing; a press sends the whole text to the Task once, however often it is pressed, and the card says so after
  * a reload. A long text is cut and cannot be pressed until opened, an unknown workspace or Task is said to be unknown, a
  * refused press says why, the unread line stands before a patrol, and a patrol is copied with its proposals.
+ * Then what cannot start: the judgement of the patrol keeps the operations it can offer, and the rest become cards with no
+ * button, what holds them and what the person does as words. A request of a workspace this setup cannot file in, and a stage
+ * whose question is the person's: its question opens in its card with one press, and its Issue opens. A refused press says
+ * what to do next; the refusal's next proposal is drawn under it and starts one Task when pressed once. That next is recorded
+ * by hand, since this setup has no meta workspace to read a stage's skills from, so no stage can start instead here.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -624,7 +629,9 @@ try {
   const taskCount = () => (core.db.sqlite.query("SELECT count(*) AS n FROM tasks").get() as { n: number }).n;
   const telling = "何を待っているかを確かめ、進められるなら続けてください。";
   const filing = "キャッシュの書き込みが多い定期実行 3 つを見直す";
-  conductorSays = JSON.stringify({ say: "夜の間に終わったのは **Task 12 件** です。急ぎは巡回の相手の調査の確認です。", proposals: [{ op: "send", taskId: target, text: telling }, { op: "request", workspaceId, text: filing }] });
+  // the held PBI has a question of the person on it (its decision): the patrol cannot start its stage, and says what stops it by that question
+  const holding = "料金表の直しを進めてください。";
+  conductorSays = JSON.stringify({ say: "夜の間に終わったのは **Task 12 件** です。急ぎは巡回の相手の調査の確認です。", proposals: [{ op: "send", taskId: target, text: telling }, { op: "request", workspaceId, text: filing }, { op: "stage", workspaceId, issue: held, do: "advance", text: holding }] });
   const [tasksBefore, sentBefore] = [taskCount(), sends.length];
   // noon of the next day in Japan: that day's morning summary is due
   const japan = new Date(Date.now() + 9 * 3_600_000);
@@ -633,12 +640,28 @@ try {
   ahead = 0;
   conductorSays = "はい。";
   const card_ = (seq: number, i: number) => `[data-proposal="${seq}:${i}"]`;
-  const [toTask, toFile] = [card_(morning.seq, 0), card_(morning.seq, 1)];
-  await until(() => evaluate(`!!${q(toFile)}`), "the cards arrive on the open screen");
+  const [toTask] = [card_(morning.seq, 0)];
+  // what cannot start is a card with no button: the request of a workspace this setup cannot file in, and the held PBI's stage
+  const blocked = (op: string) => `.conduct-patrol .conduct-blocked[data-blocked="${op}"]`;
+  const [blockedFile, blockedStage] = [blocked("request"), blocked("stage")];
+  await until(() => evaluate(`!!${q(toTask)} && !!${q(blockedFile)} && !!${q(blockedStage)}`), "the cards arrive on the open screen");
   assert((await text(".conduct-patrol .who")).startsWith("指揮（朝のまとめ）"), `the head ${await text(".conduct-patrol .who")}`);
   assert((await text(".conduct-patrol .tx strong")) === "Task 12 件", "the words are drawn like a reply");
   for (const part of ["案: Task に渡す", "行き先: 巡回の相手の調査", "渡す文（全文）", telling]) assert((await text(toTask)).includes(part), `the card lacks ${part}: ${await text(toTask)}`);
-  for (const part of ["案: 要望にする", "行き先: demo", "要望の文（全文）", filing, "要望にする"]) assert((await text(toFile)).includes(part), `the card lacks ${part}: ${await text(toFile)}`);
+  for (const part of ["いまは始められません: demo", "止めているもの", "あなたがすること"]) assert((await text(blockedFile)).includes(part), `the blocked request lacks ${part}: ${await text(blockedFile)}`);
+  assert(!(await evaluate(`!!${q(blockedFile)}.querySelector('[data-do="run"]')`)), "a blocked request has a button to run");
+  for (const part of [`いまは始められません: demo #${held}`, "止めているもの", "あなたがすること"]) assert((await text(blockedStage)).includes(part), `the blocked stage lacks ${part}: ${await text(blockedStage)}`);
+  assert(!(await evaluate(`!!${q(blockedStage)}.querySelector('[data-do="run"]')`)), "a blocked stage has a button to run");
+  assert(await evaluate(`!!${q(blockedStage)}.querySelector('a[href="/backlog/${workspaceId}/${held}"]')`), "the blocked stage has no link to its Issue");
+  // one press opens the question of the blocked stage in its card, and nothing is sent
+  const question = (await asks()).find((a) => a.kind === "decision" && a.issue?.number === held && a.workspace?.id === workspaceId)!;
+  assert(question?.state === "open", `the question of the blocked stage: ${JSON.stringify((await asks()).filter((a) => a.kind === "decision").map((a) => [a.id, a.issue, a.workspace?.id, a.state]))}`);
+  await click(`${q(blockedStage)}.querySelector('[data-do="asks"]')`, "open the question of the blocked stage");
+  await until(() => evaluate(`!!${q(blockedStage)}.querySelector('[data-shown="${question.id}"]')`), "the question opens in its card");
+  await into(blockedStage);
+  await shot("pc-blocked");
+  await click(`${q(blockedStage)}.querySelector('[data-do="asks"]')`, "close the question of the blocked stage");
+  await until(() => evaluate(`!${q(blockedStage)}.querySelector('[data-shown]')`), "the question closes again");
   await Bun.sleep(600);
   assert(taskCount() === tasksBefore && sends.length === sentBefore, "a patrol started or told something");
   await into(toTask);
@@ -648,7 +671,7 @@ try {
   await evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (s) => { window.copied = s; } } })`);
   await click(q(".conduct-patrol .who .copy"), "copy the patrol");
   const copied = await until(() => evaluate<string>(`window.copied ?? ''`), "the copied words");
-  for (const part of ["指揮（朝のまとめ）", "急ぎは巡回の相手の調査", telling, filing]) assert(copied.includes(part), `the copy lacks ${part}: ${copied}`);
+  for (const part of ["指揮（朝のまとめ）", "急ぎは巡回の相手の調査", telling, "いまは始められません: demo", `いまは始められません: demo #${held}`]) assert(copied.includes(part), `the copy lacks ${part}: ${copied}`);
 
   // two presses at once are one send, of the whole text
   const run = (card: string) => `${card} [data-do="run"]`;
@@ -666,6 +689,8 @@ try {
 
   // a patrol recorded while no conversation is on screen is unread, and the line stands before it
   await statusSettled(target);
+  // read = the end of the conversation in view: the cards above are taller now, so the view is brought to the end first
+  await evaluate(`(() => { const m = document.querySelector('.main'); if (m) m.scrollTop = m.scrollHeight; })()`);
   await until(async () => (await get<{ unread: number }>("/api/conductor")).unread === 0, "the conversation is read");
   await open("/backlog");
   await until(() => evaluate(`!!document.querySelector('.chrome .tabs button')`), "the Backlog screen");
@@ -685,6 +710,7 @@ try {
       { op: "send", taskId: archived, text: "結果をまとめてください" },
       { op: "stage", workspaceId, issue: next, do: "close", text: "満たしたので閉じる" },
     ],
+    blocked: [{ op: { op: "send", taskId: archived, text: "続けてください" }, why: `返事を待っています: ${word}`, todo: "ありません", askIds: [] }],
   });
   const record = patrols().at(-1)!.seq;
   const [cutCard, unknownWs, goneCard, archivedCard, stageCard] = [0, 1, 2, 3, 4].map((i) => card_(record, i)) as [string, string, string, string, string];
@@ -712,24 +738,57 @@ try {
   await until(async () => (await text(archivedCard)).includes("行き先: 片付けた調査"), "an archived Task is named");
   for (const part of ["案: 工程を始める（閉じる）", `行き先: demo #${next}`]) assert((await text(stageCard)).includes(part), `stage ${await text(stageCard)}`);
   assert((await text(run(stageCard))) === "閉じる工程を始める", "the stage's button");
+  // a press the judgement refuses now: the result says why and what to do next, as words; no stage can start instead here
+  // (this setup has no meta workspace to read the stages' skills from), so the result has no card under it
+  await click(q(run(stageCard)), "press the stage that is refused now");
+  const refusedSeq = await until(() => core.db.listEvents(conductorId, 0).filter((e) => e.ev.t === "conduct.result" && !e.ev.ok).at(-1)?.seq, "the refusal");
+  const lastRefused = () => evaluate<string>(`[...document.querySelectorAll('.conduct-result.ng')].at(-1)?.textContent ?? ''`);
+  await until(async () => (await lastRefused()).includes("次にできること"), "what to do next is said under the refusal");
+  assert((await lastRefused()).includes("止めているもの: meta workspace がありません"), `the refusal says what stops it: ${await lastRefused()}`);
+  assert(!(await evaluate(`!!document.querySelector('[data-proposal="${refusedSeq}:0"]')`)), "a refusal with no next has a card under it");
+  // a refusal with a next proposal, recorded as the judgement writes one (the app's own record): the card is the proposal's, pressed once
+  const startWords = "続きの Task を始めてください。";
+  core.tasks.record(conductorId, { t: "conduct.result", op: "stage", ok: false, text: "工程は始めていません（次の案を出す記録）", next: { op: "start", workspaceId, text: startWords } });
+  const withNext = core.db.listEvents(conductorId, 0).filter((e) => e.ev.t === "conduct.result").at(-1)!.seq;
+  const nextCard = card_(withNext, 0);
+  await until(() => evaluate(`!!${q(nextCard)}`), "the next proposal under the refusal");
+  assert((await text(nextCard)).includes("Task を始める") && (await text(`${nextCard} [data-do="run"]`)) === "Task を始める", `next ${await text(nextCard)}`);
+  const tasksBeforeNext = taskCount();
+  await into(nextCard);
+  await shot("pc-next-before");
+  await click(q(`${nextCard} [data-do="run"]`), "press the next proposal");
+  await until(async () => (await text(nextCard)).includes("実行しました"), "the next proposal carried out");
+  await Bun.sleep(600);
+  assert(taskCount() === tasksBeforeNext + 1, `the next proposal started ${taskCount() - tasksBeforeNext} Tasks`);
+  assert(!(await evaluate(`!!${q(`${nextCard} [data-do="run"]`)}`)), "the next proposal can be pressed again");
+  await into(nextCard);
+  await shot("pc-next");
+  // once it ran, the line over it no longer asks for a press
+  await until(() => evaluate(`[...document.querySelectorAll('.conduct-result.ng')].at(-1).textContent.includes('下の案を実行しました')`), "the line over a next proposal that ran");
+  // the longest unbroken words a refusal can hold, for the phone's widths below
+  core.tasks.record(conductorId, { t: "conduct.result", op: "stage", ok: false, text: `重なりがあります: ${word}`, todo: `止めているもの: ${word}` });
+  core.tasks.record(conductorId, { t: "conduct.result", op: "stage", ok: false, text: "重なりがあります", next: { op: "start", workspaceId, text: word } });
   // a refused press says why, and may be pressed again
   await click(q(run(unknownWs)), "press the unknown workspace's");
   await until(async () => (await text(`${unknownWs} .note`)).includes("その workspace はありません"), "why it was refused");
   assert(!(await disabled(unknownWs)) && !(await text(unknownWs)).includes("実行しました"), "a refused one cannot be pressed again");
 
   await size(390, 844, true);
-  // the first read of the archived Task fails: it is not called gone, nothing is pressed, and it is read again
-  const failOnce = await call("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const real = window.fetch; window.failedReads = 0; window.fetch = (u, o) => String(u).startsWith('/api/tasks/${archived}?') && !window.failedReads++ ? Promise.reject(new TypeError('offline')) : real(u, o); })()` });
+  // the first read of the archived Task fails on both of its cards: it is not called gone, nothing is pressed, and it is read again
+  const failOnce = await call("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const real = window.fetch; window.failedReads = 0; window.fetch = (u, o) => String(u).startsWith('/api/tasks/${archived}?') && window.failedReads++ < 2 ? Promise.reject(new TypeError('offline')) : real(u, o); })()` });
   await open();
   await until(async () => (await text(archivedCard)).includes("Task を読めませんでした: offline"), "a read that failed is said");
+  await until(async () => (await text(blocked("send"))).includes("Task を読めませんでした: offline"), "a read that failed is said on a blocked card");
   assert(!(await text(archivedCard)).includes("見つからない") && (await disabled(archivedCard)), `unread ${await text(archivedCard)}`);
   await until(async () => (await text(archivedCard)).includes("行き先: 片付けた調査"), "the phone's cards");
   assert(!(await disabled(archivedCard)), "a Task read again can be given to");
   await call("Page.removeScriptToEvaluateOnNewDocument", { identifier: failOnce.identifier });
   await until(async () => (await text(goneCard)).includes("見つからない Task"), "the phone's gone card");
-  const cardFit = () => evaluate<{ wide: number; small: number }>(`(() => { const all = [...document.querySelectorAll('.conduct-patrol')];
-    return { wide: Math.max(document.documentElement.scrollWidth - innerWidth, ...all.flatMap((c) => [...c.querySelectorAll('*')].map((n) => Math.round(n.getBoundingClientRect().right - c.getBoundingClientRect().right)))),
-      small: all.flatMap((c) => [...c.querySelectorAll('button')]).filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44).length }; })()`);
+  await until(async () => (await text(blocked("send"))).includes("いまは始められません: 片付けた調査"), "the phone's blocked card");
+  // wide: an element past its card, or words past their own box; small: a button, or a blocked card's link, under 44px
+  const cardFit = () => evaluate<{ wide: number; small: number }>(`(() => { const all = [...document.querySelectorAll('.conduct-patrol, .conduct-result, .conduct-proposal')];
+    return { wide: Math.max(document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll('.conduct-says dd, .conduct-proposal-text, .conduct-result > div')].map((n) => n.scrollWidth - n.clientWidth), ...all.flatMap((c) => [...c.querySelectorAll('*')].map((n) => Math.round(n.getBoundingClientRect().right - c.getBoundingClientRect().right)))),
+      small: all.flatMap((c) => [...c.querySelectorAll('button, .conduct-blocked a')]).filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44).length }; })()`);
   const phoneCards = await cardFit();
   assert(phoneCards.wide <= 0 && phoneCards.small === 0, `phone cards ${JSON.stringify(phoneCards)}`);
   const atTop = (selector: string) => evaluate(`${q(selector)}.scrollIntoView({ block: 'start' })`);
@@ -739,6 +798,12 @@ try {
   await shot("phone-patrol-cut");
   await atTop(goneCard);
   await shot("phone-patrol-unknown");
+  await atTop(blockedFile);
+  await shot("phone-blocked-request");
+  await atTop(blockedStage);
+  await shot("phone-blocked-stage");
+  await atTop(nextCard);
+  await shot("phone-next");
   await size(1280, 900, false);
 
   assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);

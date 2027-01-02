@@ -185,7 +185,7 @@ export const resumeDueWaits = async (sc: Pick<ServerContextInit, "db" | "tasks" 
   return [...due, ...stalled];
 };
 
-export function setupTimers(sc: Pick<ServerContextInit, "resumer" | "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "adapterMap" | "pricingTable" | "readModel" | "loginKindOf" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "startRequestTask" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits" | "choiceOf" | "currentAsks" | "lastAsks" | "judgeStop" | "queueRunningIn" | "decidedRunner" | "usageHeld" | "leftLines" | "watch" | "autoRunner">): void {
+export function setupTimers(sc: Pick<ServerContextInit, "resumer" | "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "adapterMap" | "pricingTable" | "readModel" | "loginKindOf" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "startRequestTask" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits" | "choiceOf" | "currentAsks" | "lastAsks" | "judgeStop" | "queueRunningIn" | "decidedRunner" | "usageHeld" | "leftLines" | "watch" | "autoRunner" | "DEVELOP_SELF_OFF" | "activeStageTask" | "leaseRepository" | "leases" | "stageRefusal" | "workspaceRefusal">): void {
   // The stop command is this daemon's alone: runners, terminal shells and what they start must not inherit it. A
   // scratch daemon a Task boots with `loadConfig({ ...process.env, … })` would otherwise count only its own empty
   // database, and 20 minutes later stop the host under the Tasks this daemon is running.
@@ -250,7 +250,7 @@ export function setupTimers(sc: Pick<ServerContextInit, "resumer" | "hostIdle" |
   sc.restarting = false;
 }
 
-export function setupAfterListen(sc: Pick<ServerContextInit, "resumer" | "db" | "settings" | "tasks" | "resumeDueWaits" | "afterTimer" | "countRules" | "opsLoadSampler" | "cfg" | "runId" | "lastJudgingAt" | "judgeReply" | "currentAsks" | "judgeStop" | "summarizeNow" | "firstPass" | "history" | "backlogReads" | "adapterMap" | "choiceOf" | "lastAsks" | "broadcast" | "opts" | "queueRunningIn" | "decidedRunner" | "usageHeld" | "leftLines" | "watch" | "autoRunner" | "pricingTable" | "readModel" | "loginKindOf">): void {
+export function setupAfterListen(sc: Pick<ServerContextInit, "resumer" | "db" | "settings" | "tasks" | "resumeDueWaits" | "afterTimer" | "countRules" | "opsLoadSampler" | "cfg" | "runId" | "lastJudgingAt" | "judgeReply" | "currentAsks" | "judgeStop" | "summarizeNow" | "firstPass" | "history" | "backlogReads" | "adapterMap" | "choiceOf" | "lastAsks" | "broadcast" | "opts" | "queueRunningIn" | "decidedRunner" | "usageHeld" | "leftLines" | "watch" | "autoRunner" | "pricingTable" | "readModel" | "loginKindOf" | "DEVELOP_SELF_OFF" | "activeStageTask" | "leaseRepository" | "leases" | "metaWorkspace" | "stageRefusal" | "workspaceRefusal" | "upstreamFor">): void {
   // Only once the port is ours: a second daemon on the same home would otherwise close the live daemon's tasks and
   // then die on EADDRINUSE. Tasks still running / waiting now belong to nobody.
   // The turns that daemon died in left responses no row holds: booked before anything resumes their sessions, and with the

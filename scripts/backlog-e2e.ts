@@ -242,7 +242,7 @@ try {
   await rowsAre(["#902 やらない", "#901"], "the closed rows, the newest closed first");
   assert(closedReads === 1, `closed list reads once chosen: ${closedReads}`);
   assert(!(await evaluate(`!!document.querySelector('.backlog section[data-stage], .backlog .queue-list, .backlog [data-select]')`)), "no stage cards, queue or row boxes while 閉じた");
-  await evaluate(`(() => { const i = document.querySelector('.backlog-view input[type="search"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '同期'); i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.backlog details.backlog-view').open = false; })()`);
+  await evaluate(`(() => { const i = document.querySelector('.backlog .backlog-search'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '同期'); i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.backlog details.backlog-view').open = false; })()`);
   await rowsAre(["#901"], "narrowed by title");
   await press(`document.querySelector('.backlog .closed-row a')`, "the closed row's number");
   await until(() => evaluate(`location.pathname.endsWith('/901') && !!document.querySelector('.issue-page')?.textContent.includes('閉じた #901 の本文')`), "the closed Issue's page");
@@ -319,6 +319,32 @@ try {
   await mockupShot(390);
   await pressMockup();
   await until(() => evaluate(`!(${mockupsOf304}).querySelector('iframe.art-frame')`), "#304 mockup closes at 390px");
+  // 390px: the search is on the Backlog's head row, so a number finds its row with 表示 closed and 元に戻す
+  // brings the rows back; a request row keeps its two buttons on screen, and each button and box is 32px or more to press
+  {
+    const rowCount = () => evaluate(`document.querySelectorAll('.backlog .backlog-listrow').length`) as Promise<number>;
+    const rowsBefore = await rowCount();
+    assert(rowsBefore > 1, `rows before the search: ${rowsBefore}`);
+    assert(!(await evaluate(`document.querySelector('.backlog details.backlog-view').open`)), "表示 is closed for the search");
+    await evaluate(`(() => { const i = document.querySelector('.backlog .head .backlog-search'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '302'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await until(async () => ((await rowCount()) === 1 ? true : null), "the number leaves one row with 表示 closed");
+    const found = await evaluate(`document.querySelector('.backlog .backlog-listrow').textContent`) as string;
+    assert(found.includes("#302"), `searched row: ${found}`);
+    await press(`document.querySelector('.backlog .backlog-view-line button')`, "元に戻す after the search");
+    await until(async () => ((await rowCount()) === rowsBefore ? true : null), "元に戻す brings the rows back");
+    const tapBoxes = await evaluate(`(() => { const s = document.querySelector('section[data-stage="request"]'); if (!s) return null; return [...s.querySelectorAll('.backlog-item button, .backlog-item .select-hit')].map((e) => { const r = e.getBoundingClientRect(); return { what: e.matches('button') ? e.textContent.trim() : 'select', w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right) }; }); })()`) as Array<{ what: string; w: number; h: number; right: number }> | null;
+    if (!tapBoxes) throw new Error("no request row at 390px");
+    const names = tapBoxes.map((b) => b.what);
+    assert(names.includes("PBI にする") && names.includes("直行で直す") && names.includes("select"), `request row at 390px: ${JSON.stringify(tapBoxes)}`);
+    assert(tapBoxes.every((b) => b.w >= 32 && b.h >= 32 && b.right <= 390), `request row boxes at 390px: ${JSON.stringify(tapBoxes)}`);
+    // the 表示 panel opens under the head's first line (not over the search), and a request row's height is read for the screen count
+    await evaluate(`document.querySelector('.backlog details.backlog-view').open = true`);
+    const panel = await evaluate(`(() => { const p = document.querySelector('.backlog .backlog-view-body').getBoundingClientRect(); const s = document.querySelector('.backlog .backlog-search').getBoundingClientRect(); return { panelTop: Math.round(p.top), searchBottom: Math.round(s.bottom), panelRight: Math.round(p.right) }; })()`) as { panelTop: number; searchBottom: number; panelRight: number };
+    assert(panel.panelTop >= panel.searchBottom && panel.panelRight <= 390, `表示 panel at 390px: ${JSON.stringify(panel)}`);
+    await evaluate(`document.querySelector('.backlog details.backlog-view').open = false`);
+    const rowHeights = await evaluate(`[...document.querySelectorAll('section[data-stage="request"] .backlog-listrow')].map((r) => Math.round(r.getBoundingClientRect().height))`) as number[];
+    console.log(`search at 390px: ${JSON.stringify({ rowsBefore, found: found.trim(), tapBoxes, panel, rowHeights })}`);
+  }
   await call("Emulation.clearDeviceMetricsOverride");
   console.log(`mockups (#2296): ${JSON.stringify({ buttons: mockupButtons, opened: mockupOpened.trim(), button390Right: mockup390, scroll390: mockupScroll390 })}`);
   // acme/lib's 判断待ち has its own answer box too (the answer names its workspace)

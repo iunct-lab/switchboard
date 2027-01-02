@@ -700,8 +700,13 @@ label.toggle.off { opacity: .45; cursor: default; }
 .backlog .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .backlog .chip.on { background: var(--sel); border-color: var(--acc); }
 @media (max-width: 767px) {
-  .backlog .backlog-view-body { left: 8px; right: 8px; width: auto; max-width: none; }
-  .backlog :is(.backlog-view summary, .backlog-view button, .backlog-view select, .backlog-view input, .backlog-view-line button) { min-height: 44px; }
+  .backlog .backlog-view-body { top: 62px; left: 8px; right: 8px; width: auto; max-width: none; } /* under the head's first line (the search is 44px tall) */
+  .backlog :is(.backlog-view summary, .backlog-view button, .backlog-view select, .backlog-view-line button) { min-height: 44px; }
+  /* the head: 見出し・検索欄・「表示」 on the first line, the fetched time and 再読込 on the second (the search takes the room left) */
+  .backlog .row.head > h5, .backlog .row.head > .backlog-view { order: 0; }
+  .backlog .row.head > .backlog-search { order: 0; flex: 1 1 8em; min-width: 0; min-height: 44px; font-size: 16px; }
+  .backlog .row.head > .backlog-heading { order: 1; flex: 1 1 auto; }
+  .backlog .row.head > button { order: 1; }
 }
 /* ボード: the stages as columns; a tile is its title (3 lines at most), SP · Priority and the row's buttons. */
 .backlog .backlog-board { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; align-items: start; }
@@ -753,6 +758,8 @@ label.toggle.off { opacity: .45; cursor: default; }
 .backlog .queue-ended { margin-top: 8px; }
 /* the row's box sits in front of the title; the bar sticks to the foot of the screen while anything is chosen */
 .backlog .select-box { width: 18px; height: 18px; margin: 0 6px 0 0; vertical-align: middle; flex: none; }
+/* the box's label: on a phone's list row it is the 32px press area (below); elsewhere it adds no box */
+.backlog .select-hit { display: contents; }
 /* what an answer's permission is for, stuck to the bottom over the bar of the rows chosen */
 .backlog .backlog-bottom { position: sticky; bottom: 0; z-index: 2; }
 .backlog .backlog-bottom.none { display: contents; }
@@ -1001,7 +1008,14 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
   .backlog .backlog-item .t { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .backlog .backlog-item > button:last-child { margin-left: auto; }
   /* a ticked row keeps its title beside the tick and the opener: the title gives up the room the tick takes */
-  .backlog .backlog-listrow > .row.backlog-item > .select-box ~ .t { flex-basis: 16em; }
+  .backlog .backlog-listrow > .row.backlog-item > .select-hit ~ .t { flex-basis: 16em; }
+  /* a list row takes 2px above and below and no gap between rows; the box's label is the 32px press area (the box stays 18px), every
+     button is 32px or more, and ▶ has no side room (so 8 rows fit a phone's screen, with the row's buttons kept) */
+  .backlog .backlog-listrow > .row.backlog-item { padding: 2px 0; row-gap: 0; }
+  .backlog .backlog-listrow > .row.backlog-item .select-hit { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; }
+  .backlog .backlog-listrow > .row.backlog-item .select-box { margin: 0; }
+  .backlog .backlog-listrow > .row.backlog-item button { min-width: 32px; min-height: 32px; padding-left: 8px; padding-right: 8px; }
+  .backlog .backlog-listrow > .row.backlog-item [data-open-row] { margin: 0; padding-left: 0; padding-right: 0; }
   .schedules .fields { grid-template-columns: 1fr; }
   .schedules .fields > * { min-width: 0; }
   .schedules .fields select, .schedules .fields input { width: 100%; min-width: 0; }
@@ -1502,11 +1516,17 @@ button.watch-sum { border: 0; border-radius: 0; background: none; color: inherit
 .conduct-return-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 /* A patrol's words and its proposals (ConductorPatrol.tsx): what a press carries out is shown as written. */
 .conduct-patrol { min-width: 0; overflow-wrap: anywhere; }
-.conduct-proposal { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin-top: 8px; }
+.conduct-result { min-width: 0; overflow-wrap: anywhere; }
+.conduct-proposal { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin-top: 8px; overflow-wrap: anywhere; }
 .conduct-proposal-text { white-space: pre-wrap; min-width: 0; padding: 6px 10px; border-left: 3px solid var(--line); }
 .conduct-proposal-more { align-self: flex-start; }
-.conduct-proposal .conduct-return-actions { align-items: center; }
+.conduct-proposal .conduct-return-actions, .conduct-blocked .conduct-return-actions { align-items: center; }
 .conduct-proposal-done { font-weight: 600; }
+/* An operation that cannot start now: a dashed card with no button to run it; what holds it and what the person does, as words. */
+.conduct-blocked { display: flex; flex-direction: column; gap: 6px; border-style: dashed; margin-top: 8px; min-width: 0; overflow-wrap: anywhere; }
+.conduct-says { display: grid; grid-template-columns: 8.5em minmax(0, 1fr); gap: 2px 10px; margin: 0; font-size: 12.5px; }
+.conduct-says dt { color: var(--ink2); }
+.conduct-says dd { margin: 0; min-width: 0; white-space: pre-wrap; }
 /* The one line over the conversation that opens the cards: the window's name gives way on a narrow screen. */
 .home-band { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 760px; align-self: center; flex: none; min-width: 0; white-space: nowrap; overflow: hidden; text-align: left; font-size: 12.5px; color: var(--ink2); }
 .home-band > span { flex: none; }
@@ -1518,6 +1538,7 @@ button.watch-sum { border: 0; border-radius: 0; background: none; color: inherit
   .home-band { min-height: 44px; gap: 8px; padding: 0 10px; font-size: 12px; }
   .conductor button:not(.compose *) { min-height: 44px; } /* the direct form keeps its own sizes */
   .conductor button.copy:not(.compose *) { min-width: 44px; }
+  .conduct-blocked .conduct-return-actions > a { display: inline-flex; align-items: center; min-height: 44px; }
   .conductor-watch .next-list li :is(a, button) { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }
   .conductor-box { bottom: -8px; margin: 0; padding-bottom: 8px; }
   .conduct-reports > summary { min-height: 44px; }
